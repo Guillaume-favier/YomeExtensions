@@ -20,7 +20,7 @@ SPDX-FileCopyrightText = ["The Wasmtime Project Developers", "2026 The Inkdex ma
 SPDX-License-Identifier = "Apache-2.0 WITH LLVM-exception"
 
 [[annotations]]
-path = "src/Comix/static/icon.png"
+path = ["src/Comix/static/icon.png", "src/CoffeeManga/static/icon.png"]
 SPDX-FileCopyrightText = "2026 The Inkdex maintainers"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
