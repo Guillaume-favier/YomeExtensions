@@ -20,7 +20,6 @@ import {
   diag,
   errorText,
   httpErrorMessage,
-  SOLVE_SECURITY_CHECK,
   UserFacingError,
 } from "./utils/errors";
 import {
@@ -47,10 +46,11 @@ function getHeader(headers: Record<string, string>, name: string): string | unde
   return undefined;
 }
 
-async function cloudflareChallenge(): Promise<CloudflareError> {
-  debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}/@waf/challenge?return=%2F`);
+async function cloudflareChallenge(challengePath?: string): Promise<CloudflareError> {
+  const path = challengePath?.startsWith("/") ? challengePath : "/@waf/challenge?return=%2F";
+  debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}${path}`);
   return new CloudflareError({
-    url: `${DOMAIN}/@waf/challenge?return=%2F`,
+    url: `${DOMAIN}${path}`,
     method: "GET",
     headers: {
       "user-agent": await getComixUserAgent(),
@@ -229,7 +229,8 @@ async function performComix(request: WafFetchRequest): Promise<RawResponse> {
   }
   try {
     await solveWaf(challengePathOf(response));
-  } catch {
+  } catch (error) {
+    if (error instanceof CloudflareError) throw error;
     return response;
   }
   const retry = await scheduleRaw(request);
@@ -255,7 +256,7 @@ function wafPassExpiry(cookie: Cookie): number | null {
   return isNaN(expires) ? null : expires;
 }
 
-function throwIfSecurityCheck(response: RawResponse): void {
+async function throwIfSecurityCheck(response: RawResponse): Promise<void> {
   if (!isSecurityCheck(response)) return;
   let cookies: Cookie[] | null = null;
   try {
@@ -272,17 +273,6 @@ function throwIfSecurityCheck(response: RawResponse): void {
     lastWafSolve && !lastWafSolve.ok && now - lastWafSolve.at < SOLVE_RETRY_MS
       ? lastWafSolve.reason
       : null;
-  let what: string;
-  if (autoSolveFailure) {
-    what = `Comix wants to check that you're human, and auto-solve couldn't pass it (${autoSolveFailure}).`;
-  } else if (!pass) {
-    what = "Comix wants to check that you're human.";
-  } else if (expiry !== null && expiry <= now) {
-    what = "Your Comix security pass expired (they last about 5 minutes).";
-  } else {
-    what =
-      "Comix rejected your security pass, usually because the User-Agent setting changed after you passed the check.";
-  }
   const passState = !cookies
     ? "cookie store unavailable"
     : !pass
@@ -295,7 +285,7 @@ function throwIfSecurityCheck(response: RawResponse): void {
   diag(
     `security check: ${passState}; auto-solve=${autoSolveFailure ?? "not attempted"}; url=${response.request.url}`,
   );
-  throw new UserFacingError(`${what} ${SOLVE_SECURITY_CHECK}`);
+  throw await cloudflareChallenge(challengePathOf(response));
 }
 
 class ModuleReloadError extends Error {}
@@ -309,7 +299,7 @@ const moduleHttpFetch: ComixModuleFetch = async (
 ): Promise<ComixModuleResponse> => {
   try {
     const response = await performComix({ url, method, headers });
-    throwIfSecurityCheck(response);
+    await throwIfSecurityCheck(response);
     if (isHtmlSecurityCheckPage(response.data ?? "")) {
       debugLog("MODULE_HTTP", `HTML security check page detected url=${url}`);
       throw await cloudflareChallenge();
@@ -366,7 +356,7 @@ export async function fetchComixText(url: string): Promise<string> {
     method: "GET",
     headers: { Referer: `${DOMAIN}/`, "Cache-Control": "no-cache" },
   });
-  throwIfSecurityCheck(response);
+  await throwIfSecurityCheck(response);
   if (isHtmlSecurityCheckPage(response.data ?? "")) {
     debugLog("TEXT", `HTML security check page detected for ${url}`);
     throw await cloudflareChallenge();

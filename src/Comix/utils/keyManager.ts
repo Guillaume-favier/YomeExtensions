@@ -9,8 +9,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, unicorn/no-new-array, unicorn/prefer-string-starts-ends-with, no-control-regex, no-cond-assign, @typescript-eslint/no-floating-promises, @typescript-eslint/no-implied-eval */
 // @ts-nocheck
 
+import { CloudflareError } from "@paperback/types";
+
 import { API_BASE, DOMAIN, HOST } from "../models";
-import { debugLog, debugPreview, errorText, SOLVE_SECURITY_CHECK, UserFacingError } from "./errors";
+import { debugLog, debugPreview, errorText, UserFacingError } from "./errors";
+import { getUserAgentOverride } from "./settings";
 import { fastGenerateHash, type ApicoreKeys } from "./signer";
 
 function scalarString(value) {
@@ -1409,9 +1412,14 @@ export async function loadComixModuleClient(
       )
     ) {
       debugLog("DISCOVERY", "failure: security check HTML detected");
-      throw new UserFacingError(
-        `Comix sent a security-check page instead of its normal site. ${SOLVE_SECURITY_CHECK}`,
-      );
+      throw new CloudflareError({
+        url: `${DOMAIN}/@waf/challenge?return=%2F`,
+        method: "GET",
+        headers: {
+          "user-agent": getUserAgentOverride() || (await Application.getDefaultUserAgent()),
+          referer: `${DOMAIN}/`,
+        },
+      });
     }
     debugLog(
       "DISCOVERY",
