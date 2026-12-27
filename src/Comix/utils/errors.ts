@@ -36,3 +36,35 @@ export function diag(detail: string): void {
     // Logging must never break a request.
   }
 }
+
+export function debugLog(scope: string, message: string): void {
+  diag(`[${scope}] ${message}`);
+}
+
+export function debugPreview(value: unknown, max = 240): string {
+  let text = "";
+  if (typeof value === "string") text = value;
+  else if (value === undefined || value === null) text = "";
+  else if (typeof value === "object") text = JSON.stringify(value) ?? "";
+  else if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint")
+    text = value.toString();
+  else if (typeof value === "symbol") text = value.toString();
+  else text = "[unprintable]";
+
+  let cleaned = "";
+  for (const char of text.slice(0, max)) {
+    const code = char.charCodeAt(0);
+    if (code === 10 || code === 13 || code === 9) cleaned += " ";
+    else if (code < 32 || code === 127) cleaned += ".";
+    else cleaned += char;
+  }
+  cleaned = cleaned.replace(/\s+/g, " ");
+  return text.length > max ? `${cleaned}…(+${text.length - max} chars)` : cleaned;
+}
+
+export function errorText(error: unknown): string {
+  if (error instanceof Error) {
+    return `${error.name}: ${error.message}${error.stack ? ` | stack=${error.stack}` : ""}`;
+  }
+  return String(error);
+}

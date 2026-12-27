@@ -36,6 +36,7 @@ import {
 import { ComixInterceptor, comixApi, cookieStorageInterceptor } from "./network";
 import { parseChapterDetails, parseChapters, parseMangaDetails, parseMangaList } from "./parsers";
 import type ComixConfig from "./pbconfig";
+import { debugLog, debugPreview } from "./utils/errors";
 import {
   defaultSearchMetadata,
   ensureFilters,
@@ -71,6 +72,10 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
     cookies: Cookie[],
     _localStorage: Record<string, string>,
   ): Promise<void> {
+    debugLog(
+      "CLOUDFLARE",
+      `bypass completed cookies=${cookies.map((c) => `${c.name}@${c.domain}`).join(",") || "none"}`,
+    );
     for (const cookie of cookies) {
       const name = cookie.name.toLowerCase();
       if (
@@ -80,19 +85,27 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
         name.startsWith("__cf") ||
         name.startsWith("_cf")
       ) {
+        debugLog(
+          "CLOUDFLARE",
+          `saving cookie ${cookie.name} domain=${cookie.domain} expires=${cookie.expires ? new Date(cookie.expires).toISOString() : "session"}`,
+        );
         cookieStorageInterceptor.setCookie(cookie);
       }
     }
   }
 
   async getSettingsForm(): Promise<Form> {
+    debugLog("UI", "getSettingsForm called");
     try {
       await ensureFilters();
+      debugLog(
+        "UI",
+        `settings filters loaded genres=${filters.genres.length} demographics=${filters.demographic.length} formats=${filters.formats.length}`,
+      );
     } catch (error) {
-      console.log(
-        `[Comix] Could not preload filters for settings: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+      debugLog(
+        "UI",
+        `Could not preload filters for settings: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
     return new ComixSettingsForm();
@@ -141,9 +154,11 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
         type: DiscoverSectionType.genres,
       },
     };
-    return getDiscoverySectionsOrder()
+    const result = getDiscoverySectionsOrder()
       .map((section) => sections[section.id])
       .filter((section) => section !== undefined);
+    debugLog("DISCOVER", `sections=${result.map((s) => `${s.id}:${s.type}`).join(",")}`);
+    return result;
   }
 
   private browseQuery(sectionId: string, page: number): Record<string, unknown> | undefined {
@@ -186,6 +201,10 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
       const allowAdult = getContentRating().some(
         (rating) => rating === "erotica" || rating === "pornographic",
       );
+      debugLog(
+        "DISCOVER",
+        `genresSection genres=${filters.genres.length} hidden=${hidden.join(",") || "none"} allowAdult=${allowAdult}`,
+      );
       return {
         items: filters.genres
           .filter((genre) => !hidden.includes(genre.id))
@@ -200,9 +219,23 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
     }
     const page = metadata?.page ?? 1;
     const query = this.browseQuery(section.id, page);
+    debugLog(
+      "DISCOVER",
+      `section=${section.id} page=${page} query=${JSON.stringify(query ?? null)}`,
+    );
     if (!query) return { items: [] };
-    if (Array.isArray(query.types) && query.types.length === 0) return { items: [] };
+    if (Array.isArray(query.types) && query.types.length === 0) {
+      debugLog(
+        "DISCOVER",
+        `section=${section.id} skipped: no matching content types after filtering`,
+      );
+      return { items: [] };
+    }
     const result = await comixApi<ResultManga>("/manga", { ...query, includes: ["author"] });
+    debugLog(
+      "DISCOVER",
+      `section=${section.id} page=${page} rawItems=${Array.isArray(result.items) ? result.items.length : "missing"} meta=${JSON.stringify(result.meta ?? null)} ratings=${Array.isArray(result.items) ? [...new Set(result.items.map((i) => i.contentRating))].join(",") : "?"}`,
+    );
     const items = parseMangaList(result).map((item): DiscoverSectionItem => {
       const { publishDate, subtitle, supertitle, summary, infoItems, metadata: _, ...base } = item;
       switch (section.type) {
@@ -225,6 +258,10 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
     const hasNext =
       result.meta?.hasNext ??
       (result.meta?.lastPage !== undefined ? page < result.meta.lastPage : items.length > 0);
+    debugLog(
+      "DISCOVER",
+      `section=${section.id} page=${page} parsedItems=${items.length} filteredOut=${(Array.isArray(result.items) ? result.items.length : 0) - items.length} hasNext=${hasNext}`,
+    );
     return { items, metadata: hasNext ? { page: page + 1 } : undefined };
   }
 
@@ -259,7 +296,12 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
     for (const [key, values] of Object.entries(tagQueries)) {
       if (values.length > 0) query[key] = values;
     }
+    debugLog(
+      "SEARCH",
+      `title=${JSON.stringify(searchQuery.title)} sort=${sortingOption.id} page=${page} query=${JSON.stringify(query)} metadata=${JSON.stringify(meta)}`,
+    );
     const result = await comixApi<ResultManga>("/manga", query);
+    const rawCount = Array.isArray(result.items) ? result.items.length : 0;
     const items = parseMangaList(result).map(
       ({ mangaId, title, imageUrl, subtitle, contentRating }): SearchResultItem => ({
         mangaId,
@@ -272,12 +314,17 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
     const hasNext =
       result.meta?.hasNext ??
       (result.meta?.lastPage !== undefined ? page < result.meta.lastPage : items.length > 0);
+    debugLog(
+      "SEARCH",
+      `page=${page} rawItems=${rawCount} parsedItems=${items.length} filteredOut=${rawCount - items.length} hasNext=${hasNext}`,
+    );
     return { items, metadata: hasNext ? { page: page + 1 } : undefined };
   }
 
   async getAdvancedSearchForm(
     searchQuery: SearchQuery<SearchMetadata>,
   ): Promise<AdvancedSearchForm> {
+    debugLog("UI", `getAdvancedSearchForm query=${JSON.stringify(searchQuery)}`);
     await ensureFilters();
     searchQuery.metadata ??= defaultSearchMetadata();
     return new ComixAdvancedSearchForm(searchQuery);
@@ -316,32 +363,58 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
   }
 
   async getMangaDetails(mangaId: string): Promise<SourceManga> {
+    debugLog("MANGA", `getMangaDetails id=${mangaId}`);
     const data = await comixApi<MangaItem>(`/manga/${mangaId}`, {
       includes: ["author", "artist"],
     });
+    debugLog(
+      "MANGA",
+      `getMangaDetails id=${mangaId} type=${Object.prototype.toString.call(data)} keys=${data && typeof data === "object" ? Object.keys(data).slice(0, 20).join(",") : "n/a"} preview=${JSON.stringify(debugPreview(JSON.stringify(data), 160))}`,
+    );
     return parseMangaDetails(mangaId, data);
   }
 
   async getChapters(sourceManga: SourceManga): Promise<Chapter[]> {
+    debugLog(
+      "CHAPTERS",
+      `getChapters manga=${sourceManga.mangaId} title=${sourceManga.mangaInfo.primaryTitle}`,
+    );
     const items: ChapterItem[] = [];
     let page = 1;
     let lastPage = 1;
     do {
+      debugLog("CHAPTERS", `fetching chapter page=${page} limit=100`);
       const result = await comixApi<ChapterListResult>(`/manga/${sourceManga.mangaId}/chapters`, {
         page,
         limit: 100,
         order: { number: "desc" },
       });
+      debugLog(
+        "CHAPTERS",
+        `chapter page=${page} type=${Object.prototype.toString.call(result)} items=${Array.isArray(result?.items) ? result.items.length : "missing"} meta=${JSON.stringify(result?.meta ?? null)}`,
+      );
       items.push(...result.items);
       lastPage = result.meta?.lastPage ?? page;
       page++;
     } while (page <= lastPage && page <= 50);
-    return parseChapters(sourceManga, items);
+    const parsed = parseChapters(sourceManga, items);
+    debugLog("CHAPTERS", `totalRaw=${items.length} parsed=${parsed.length}`);
+    return parsed;
   }
 
   async getChapterDetails(chapter: Chapter): Promise<ChapterDetails> {
+    debugLog(
+      "PAGES",
+      `getChapterDetails chapter=${chapter.chapterId} manga=${chapter.sourceManga.mangaId}`,
+    );
     const result = await comixApi<ChapterPages>(`/chapters/${chapter.chapterId}`);
-    return parseChapterDetails(chapter.chapterId, result);
+    const details = parseChapterDetails(chapter.chapterId, result);
+    const pages = "pages" in details && Array.isArray(details.pages) ? details.pages : [];
+    debugLog(
+      "PAGES",
+      `getChapterDetails chapter=${chapter.chapterId} type=${Object.prototype.toString.call(result)} pageCount=${"pages" in details ? pages.length : "non-image"} firstPage=${JSON.stringify(debugPreview(JSON.stringify("pages" in details ? pages.slice(0, 2) : details), 180))}`,
+    );
+    return details;
   }
 }
 

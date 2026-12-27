@@ -10,7 +10,7 @@
 // @ts-nocheck
 
 import { API_BASE, DOMAIN, HOST } from "../models";
-import { SOLVE_SECURITY_CHECK, UserFacingError } from "./errors";
+import { debugLog, debugPreview, errorText, SOLVE_SECURITY_CHECK, UserFacingError } from "./errors";
 import { fastGenerateHash, type ApicoreKeys } from "./signer";
 
 function scalarString(value) {
@@ -458,6 +458,7 @@ var BlobShim = class _BlobShim {
     return new _BlobShim([this.data.subarray(from, to)], { type: contentType });
   }
   stream() {
+    debugLog("DECRYPT", `BlobShim.stream bytes=${this.data.length} type=${this.type}`);
     const data = this.data;
     let sent = false;
     const reader = {
@@ -474,18 +475,34 @@ var BlobShim = class _BlobShim {
     };
     const streamObj = {
       pipeThrough(transform) {
-        if (!transform || !transform.readable || !transform.writable) return streamObj;
+        debugLog(
+          "DECRYPT",
+          `BlobShim.pipeThrough transform=${transform && transform.constructor ? transform.constructor.name : typeof transform} hasReadable=${!!(transform && transform.readable)} hasWritable=${!!(transform && transform.writable)}`,
+        );
+        if (!transform || !transform.readable || !transform.writable) {
+          debugLog(
+            "DECRYPT",
+            "BlobShim.pipeThrough missing readable/writable, returning raw stream",
+          );
+          return streamObj;
+        }
         const reader = streamObj.getReader();
         const writer = transform.writable.getWriter();
         (async () => {
           try {
+            let chunks = 0;
+            let bytes = 0;
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
+              chunks++;
+              bytes += value && value.byteLength ? value.byteLength : 0;
               await writer.write(value);
             }
             await writer.close();
+            debugLog("DECRYPT", `BlobShim.pipeThrough complete chunks=${chunks} bytes=${bytes}`);
           } catch (error) {
+            debugLog("DECRYPT", `BlobShim.pipeThrough failed err=${errorText(error)}`);
             try {
               await writer.abort(error);
             } catch {}
@@ -640,6 +657,10 @@ function apicoreImports(src) {
 }
 var noop = () => void 0;
 function boot(graph, net, onBuffer, preload = [], metaTags = []) {
+  debugLog(
+    "BOOT",
+    `start modules=${Object.keys(graph.modules || {}).length} entry=${graph.entry} preload=${preload.length} metaTags=${(metaTags || []).map((t) => t.name).join(",") || "none"}`,
+  );
   const apis = [];
   const RealProxy = Proxy;
   const ProxyWatch = new RealProxy(RealProxy, {
@@ -715,9 +736,14 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
       this.method = method;
       this.url = String(url);
       this.readyState = 1;
+      debugLog("XHR", `open ${method} ${this.url}`);
     }
     setRequestHeader(k, v) {
       this.reqHeaders[k] = v;
+      debugLog(
+        "XHR",
+        `setRequestHeader ${k}=${/cookie|authorization/i.test(k) ? "<redacted>" : v}`,
+      );
     }
     getAllResponseHeaders() {
       return Object.keys(this.headers)
@@ -733,12 +759,17 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
     removeEventListener() {}
     abort() {}
     send() {
+      const sendStarted = Date.now();
+      const targetUrl = /^https?:/.test(this.url)
+        ? this.url
+        : DOMAIN + (this.url.startsWith("/") ? "" : "/") + this.url;
+      debugLog(
+        "XHR",
+        `send ${this.method} ${targetUrl} responseType=${this._rt || "text"} headers=${JSON.stringify(this.reqHeaders)}`,
+      );
       Promise.resolve()
         .then(async () => {
-          const url = /^https?:/.test(this.url)
-            ? this.url
-            : DOMAIN + (this.url.startsWith("/") ? "" : "/") + this.url;
-          const r = (await net(url, this.method.toUpperCase(), this.reqHeaders)) ?? OK;
+          const r = (await net(targetUrl, this.method.toUpperCase(), this.reqHeaders)) ?? OK;
           this.status = r.status;
           this.statusText = "OK";
           this.headers = {};
@@ -754,13 +785,26 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
                   ? new TextDecoderShim("utf-8", { ignoreBOM: true }).decode(new Uint8Array(r.raw))
                   : "";
           }
-          this.responseURL = url;
+          debugLog(
+            "XHR",
+            `done ${this.method} ${targetUrl} status=${r.status} in ${Date.now() - sendStarted}ms rawBytes=${r.raw && r.raw.byteLength !== undefined ? r.raw.byteLength : "none"} bodyChars=${r.body ? r.body.length : 0} assigned=${Object.prototype.toString.call(this.response)} responseHeaders=${JSON.stringify(
+              Object.keys(this.headers).reduce((acc, key) => {
+                acc[key] = /set-cookie|cookie/i.test(key) ? "<redacted>" : this.headers[key];
+                return acc;
+              }, {}),
+            )}`,
+          );
+          this.responseURL = this.url;
           this.readyState = 4;
           this.onreadystatechange?.();
           this.onload?.();
           this.onloadend?.();
         })
         .catch((error) => {
+          debugLog(
+            "XHR",
+            `FAILED ${this.method} ${targetUrl} in ${Date.now() - sendStarted}ms err=${errorText(error)}`,
+          );
           this.onerror?.(error);
           this.onloadend?.();
         });
@@ -768,6 +812,10 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
   }
   class Response {
     constructor(body, init = {}) {
+      debugLog(
+        "DECRYPT",
+        `ResponseShim construct body=${Object.prototype.toString.call(body)} status=${init.status ?? 200} headers=${JSON.stringify(init.headers ?? {})}`,
+      );
       this._body = body;
       this.status = init.status ?? 200;
       this.statusText = init.statusText ?? "";
@@ -777,9 +825,23 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
     }
     async arrayBuffer() {
       const b = this._body;
-      if (b instanceof ArrayBuffer) return b;
-      if (ArrayBuffer.isView(b)) return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
-      if (typeof b === "string") return new TextEncoderShim().encode(b).buffer;
+      debugLog("DECRYPT", `ResponseShim.arrayBuffer body=${Object.prototype.toString.call(b)}`);
+      if (b instanceof ArrayBuffer) {
+        debugLog("DECRYPT", `ResponseShim.arrayBuffer raw ArrayBuffer bytes=${b.byteLength}`);
+        return b;
+      }
+      if (ArrayBuffer.isView(b)) {
+        debugLog("DECRYPT", `ResponseShim.arrayBuffer view bytes=${b.byteLength}`);
+        return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+      }
+      if (typeof b === "string") {
+        const encoded = new TextEncoderShim().encode(b).buffer;
+        debugLog(
+          "DECRYPT",
+          `ResponseShim.arrayBuffer string chars=${b.length} encodedBytes=${encoded.byteLength}`,
+        );
+        return encoded;
+      }
       if (b && typeof b.getReader === "function") {
         const reader = b.getReader();
         const chunks = [];
@@ -797,9 +859,20 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
           out.set(c, off);
           off += c.length;
         }
+        debugLog(
+          "DECRYPT",
+          `ResponseShim.arrayBuffer stream chunks=${chunks.length} bytes=${total} preview=${JSON.stringify(debugPreview(new TextDecoderShim("utf-8", { ignoreBOM: true }).decode(out), 180))}`,
+        );
         return out.buffer;
       }
-      if (b && typeof b.arrayBuffer === "function") return b.arrayBuffer();
+      if (b && typeof b.arrayBuffer === "function") {
+        debugLog("DECRYPT", "ResponseShim.arrayBuffer delegating to body.arrayBuffer()");
+        return b.arrayBuffer();
+      }
+      debugLog(
+        "DECRYPT",
+        `ResponseShim.arrayBuffer unsupported body type=${typeof b}, returning empty`,
+      );
       return new ArrayBuffer(0);
     }
     async text() {
@@ -953,6 +1026,11 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
       win.URLSearchParams = globalThis.URLSearchParams;
   } catch {}
   win.window = win.self = win.globalThis = win;
+  const missingGlobals = GLOBALS.filter((g) => win[g] === undefined);
+  debugLog(
+    "BOOT",
+    `fake globals ready; undefined globals=${missingGlobals.join(",") || "none"} responseCtor=${win.Response ? win.Response.name : "undefined"} blobCtor=${win.Blob ? win.Blob.name : "undefined"} xmlCtor=${win.XMLHttpRequest ? win.XMLHttpRequest.name : "undefined"}`,
+  );
   const loaded = /* @__PURE__ */ Object.create(null);
   const loading = /* @__PURE__ */ new Set();
   if (Object.keys(graph.modules).length > 12) throw new Error("apicore resource limit: modules");
@@ -962,23 +1040,34 @@ function boot(graph, net, onBuffer, preload = [], metaTags = []) {
     const module = graph.modules[id];
     if (!module) throw new Error("apicore: missing module dependency");
     loading.add(id);
+    debugLog(
+      "BOOT",
+      `load module ${id} sourceChars=${module.source ? module.source.length : 0} declarations=${module.imports ? Object.keys(module.imports).length : 0}`,
+    );
     const getImport = (specifier) => {
       if (!Object.prototype.hasOwnProperty.call(module.imports, specifier))
         throw new Error("apicore: unresolved module import");
       return load(module.imports[specifier]);
     };
-    for (const specifier of apicoreImports(module.source)) getImport(specifier);
-    const factory = new Function(
-      "__imports",
-      ...GLOBALS,
-      `"use strict";${moduleBody(module.source, "__imports", true)}`,
-    );
-    loaded[id] = factory(getImport, ...GLOBALS.map((g) => win[g]));
+    try {
+      for (const specifier of apicoreImports(module.source)) getImport(specifier);
+      const body = moduleBody(module.source, "__imports", true);
+      const factory = new Function("__imports", ...GLOBALS, `"use strict";${body}`);
+      loaded[id] = factory(getImport, ...GLOBALS.map((g) => win[g]));
+      debugLog(
+        "BOOT",
+        `loaded module ${id} exports=${loaded[id] && typeof loaded[id] === "object" ? Object.keys(loaded[id]).slice(0, 30).join(",") : typeof loaded[id]}`,
+      );
+    } catch (error) {
+      debugLog("BOOT", `module load FAILED ${id} err=${errorText(error)}`);
+      throw error;
+    }
     loading.delete(id);
     return loaded[id];
   };
   for (const id of preload) load(id);
   load(graph.entry);
+  debugLog("BOOT", `done apis=${apis.length} loadedModules=${Object.keys(loaded).length}`);
   return { apis };
 }
 async function settle(p, turns = 5e3) {
@@ -1355,20 +1444,44 @@ export async function loadComixModuleClient(
   request<T>(path: string, params?: Record<string, unknown>): Promise<T>;
   prefetch(): Promise<void>;
 }> {
+  const discoveryStarted = Date.now();
+  debugLog("DISCOVERY", `start home=${DOMAIN}/`);
   const findApicoreRef = (text: string, base: string): string => {
     const ref = /["']([^"'\s]*apicore-[A-Za-z0-9_-]+\.js)["']/.exec(text)?.[1];
-    return ref ? resolveModuleUrl(ref, base) : "";
+    const result = ref ? resolveModuleUrl(ref, base) : "";
+    debugLog(
+      "DISCOVERY",
+      `apicore lookup base=${base} chars=${text.length} match=${result || "none"}`,
+    );
+    return result;
   };
   let html = await fetchText(DOMAIN + "/");
+  debugLog(
+    "DISCOVERY",
+    `home fetched chars=${html.length} preview=${JSON.stringify(debugPreview(html, 220))} firstCodes=${Array.from(
+      html.slice(0, 16),
+    )
+      .map((c) => c.charCodeAt(0))
+      .join(",")}`,
+  );
   let apicore = findApicoreRef(html, DOMAIN + "/");
   if (!apicore) {
+    debugLog("DISCOVERY", "no apicore in home HTML; trying /browse");
     const browseHtml = await fetchText(DOMAIN + "/browse");
+    debugLog(
+      "DISCOVERY",
+      `browse fetched chars=${browseHtml.length} preview=${JSON.stringify(debugPreview(browseHtml, 220))}`,
+    );
     if (browseHtml) {
       html = browseHtml;
       apicore = findApicoreRef(html, DOMAIN + "/");
     }
   }
   const metaTags = parseMetaTags(html);
+  debugLog(
+    "DISCOVERY",
+    `metaTags=${metaTags.map((t) => t.name).join(",") || "none"} metaCfgLen=${metaTags.find((t) => t.name === "cfg")?.content.length ?? 0}`,
+  );
   const scripts = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
   let match;
   const mains: string[] = [];
@@ -1378,36 +1491,61 @@ export async function loadComixModuleClient(
       if (!mains.includes(url)) mains.push(url);
     }
   }
+  debugLog("DISCOVERY", `main scripts=${mains.join(", ") || "none"}`);
   if (!apicore) {
     for (const main of mains) {
+      debugLog("DISCOVERY", `fetching main script ${main}`);
       const text = await fetchText(main);
       apicore = findApicoreRef(text, main);
       if (apicore) break;
     }
   }
   if (!apicore) {
-    if (/captcha_required|\/@waf\/challenge|__cf_chl|Just a moment/i.test(html)) {
+    if (
+      /captcha_required|\/@waf\/challenge|__cf_chl|Just a moment|turnstile|<title>\s*Security check\s*<\/title>/i.test(
+        html,
+      )
+    ) {
+      debugLog("DISCOVERY", "failure: security check HTML detected");
       throw new UserFacingError(
         `Comix sent a security-check page instead of its normal site. ${SOLVE_SECURITY_CHECK}`,
       );
     }
+    debugLog(
+      "DISCOVERY",
+      `failure: no apicore. htmlChars=${html.length} mains=${mains.length} preview=${JSON.stringify(debugPreview(html, 400))}`,
+    );
     throw new UserFacingError(
       "Comix's site layout changed and the extension couldn't find its API module. Check for an extension update.",
     );
   }
+  debugLog("DISCOVERY", `apicore entry=${apicore} found in ${Date.now() - discoveryStarted}ms`);
   const graph: any = { entry: apicore, modules: Object.create(null) };
   const visit = async (url: string) => {
     if (graph.modules[url]) return;
     const source = await fetchText(url);
     const imports = Object.create(null);
     graph.modules[url] = { source, imports };
-    for (const specifier of apicoreImports(source)) {
+    const specifiers = apicoreImports(source);
+    debugLog(
+      "DISCOVERY",
+      `module graph ${url} chars=${source.length} imports=${specifiers.join(",") || "none"} preview=${JSON.stringify(debugPreview(source, 120))}`,
+    );
+    for (const specifier of specifiers) {
       const dep = resolveModuleUrl(specifier, url);
       imports[specifier] = dep;
       await visit(dep);
     }
   };
   await visit(apicore);
+  const graphChars = Object.values(graph.modules).reduce(
+    (sum, m) => sum + String(m.source).length,
+    0,
+  );
+  debugLog(
+    "DISCOVERY",
+    `module graph complete modules=${Object.keys(graph.modules).length} totalChars=${String(graphChars)} in ${Date.now() - discoveryStarted}ms`,
+  );
   const requests: { url: string; method: string }[] = [];
   let probing = true;
   const { apis } = boot(
@@ -1427,26 +1565,61 @@ export async function loadComixModuleClient(
     [],
     metaTags,
   );
+  debugLog("DISCOVERY", `boot complete apiTables=${apis.length}`);
   let get2: any = null;
-  for (const table of apis) {
+  let probeLabel = "";
+  for (const [tableIndex, table] of apis.entries()) {
     for (const key of Object.keys(table)) {
       const f = (table as any)[key];
       if (get2 || typeof f !== "function") continue;
       requests.length = 0;
       try {
         await settle(Promise.resolve().then(() => f("/manga/__probe__")));
-      } catch {}
+      } catch (error) {
+        debugLog(
+          "DISCOVERY",
+          `probe function table=${tableIndex} key=${key} threw err=${errorText(error)}`,
+        );
+      }
       const r2 = requests[0];
-      if (r2 && r2.method === "GET" && /[?&]_=/.test(r2.url)) get2 = f;
+      if (r2) {
+        debugLog(
+          "DISCOVERY",
+          `probe function table=${tableIndex} key=${key} request=${r2.method} ${r2.url}`,
+        );
+      }
+      if (r2 && r2.method === "GET" && /[?&]_=/.test(r2.url)) {
+        get2 = f;
+        probeLabel = `table=${tableIndex} key=${key}`;
+        break;
+      }
     }
     if (get2) break;
   }
-  if (!get2) throw new Error("Comix: apicore signing client not found");
+  if (!get2) {
+    debugLog("DISCOVERY", "failure: no signing client found among api tables");
+    throw new Error("Comix: apicore signing client not found");
+  }
+  debugLog("DISCOVERY", `signing client selected ${probeLabel}`);
   probing = false;
   return {
     async request<T>(path: string, params?: Record<string, unknown>): Promise<T> {
-      const result = await get2(path, params ? { params } : undefined);
-      return result as T;
+      debugLog("CLIENT", `request path=${path} params=${JSON.stringify(params ?? null)}`);
+      const started = Date.now();
+      try {
+        const result = await get2(path, params ? { params } : undefined);
+        debugLog(
+          "CLIENT",
+          `result path=${path} in ${Date.now() - started}ms type=${Object.prototype.toString.call(result)} preview=${JSON.stringify(debugPreview(JSON.stringify(result), 260))}`,
+        );
+        return result as T;
+      } catch (error) {
+        debugLog(
+          "CLIENT",
+          `FAILED path=${path} in ${Date.now() - started}ms err=${errorText(error)}`,
+        );
+        throw error;
+      }
     },
     async prefetch(): Promise<void> {},
   };

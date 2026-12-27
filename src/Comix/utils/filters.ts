@@ -4,6 +4,7 @@
 
 import { type ApiResponse, type OptionItem, type SearchMetadata, type TagMap } from "../models";
 import { comixApi } from "../network";
+import { debugLog, errorText } from "./errors";
 
 // Tag options fetched from the site, cached in state for 2 days.
 export const filters: Record<"genres" | "demographic" | "formats", OptionItem[]> = {
@@ -51,19 +52,32 @@ export const horizontalTrendingSections = () => state("trendingSection", true);
 export const horizontalRecentSection = () => state("recentSection", true);
 
 async function fetchTags(type: string): Promise<OptionItem[]> {
+  debugLog("FILTERS", `fetchTags type=${type}`);
   const json = await comixApi<
     { id: number; label: string }[] | ApiResponse<{ id: number; label: string }[]>
   >("/tags/search", { limit: 50, type });
   const items = Array.isArray(json) ? json : json.result;
-  return items
+  const result = items
     .map((tag) => ({ id: tag.id.toString(), title: tag.label }))
     .sort((a, b) => a.title.localeCompare(b.title));
+  debugLog("FILTERS", `fetchTags type=${type} count=${result.length}`);
+  return result;
 }
 
 export async function ensureFilters(force = false): Promise<void> {
-  if (!force && Object.values(filters).every((options) => options.length > 0)) return;
+  debugLog(
+    "FILTERS",
+    `ensureFilters force=${force} loaded=${Object.entries(filters)
+      .map(([k, v]) => `${k}:${v.length}`)
+      .join(",")}`,
+  );
+  if (!force && Object.values(filters).every((options) => options.length > 0)) {
+    debugLog("FILTERS", "ensureFilters already loaded");
+    return;
+  }
   const lastFetch = Number(Application.getState("last-filter-fetch") ?? 0);
   const fresh = new Date().valueOf() / 1000 - lastFetch < 172_800;
+  debugLog("FILTERS", `cache fresh=${fresh} lastFetch=${lastFetch}`);
   let fetched = false;
   for (const [key, type] of Object.entries(TAG_TYPES) as [keyof typeof filters, string][]) {
     if (fresh && !force) {
@@ -72,14 +86,27 @@ export async function ensureFilters(force = false): Promise<void> {
       // `title` check drops stored options in the pre-refactor `{id, value}` shape
       if (cached.length > 0 && cached[0]?.title !== undefined) {
         filters[key] = cached;
+        debugLog("FILTERS", `using cached ${key} count=${cached.length}`);
         continue;
       }
     }
-    filters[key] = await fetchTags(type);
+    try {
+      filters[key] = await fetchTags(type);
+    } catch (error) {
+      debugLog("FILTERS", `fetchTags failed type=${type} err=${errorText(error)}`);
+      throw error;
+    }
     Application.setState(JSON.stringify(filters[key]), type);
+    debugLog("FILTERS", `stored ${key} count=${filters[key].length}`);
     fetched = true;
   }
   if (fetched) Application.setState(String(new Date().valueOf() / 1000), "last-filter-fetch");
+  debugLog(
+    "FILTERS",
+    `ensureFilters done ${Object.entries(filters)
+      .map(([k, v]) => `${k}:${v.length}`)
+      .join(",")} fetched=${fetched}`,
+  );
 }
 
 // Search metadata pre-seeded from the user's hide/show settings.

@@ -14,7 +14,15 @@ import {
 import { DOMAIN, HOST } from "./models";
 import { decryptImage, readEncHeaders } from "./utils/decryptImage";
 import { descrambleImage, readScrambleHeaders } from "./utils/descramble";
-import { diag, httpErrorMessage, SOLVE_SECURITY_CHECK, UserFacingError } from "./utils/errors";
+import {
+  debugLog,
+  debugPreview,
+  diag,
+  errorText,
+  httpErrorMessage,
+  SOLVE_SECURITY_CHECK,
+  UserFacingError,
+} from "./utils/errors";
 import {
   loadComixModuleClient,
   type ComixModuleFetch,
@@ -39,7 +47,18 @@ function getHeader(headers: Record<string, string>, name: string): string | unde
   return undefined;
 }
 
+function loggableHeaders(headers: Record<string, string> | undefined): string {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (/^(cookie|set-cookie|authorization)$/i.test(key)) out[key] = "<redacted>";
+    else if (/^(nel|report-to|alt-svc)$/i.test(key)) continue;
+    else out[key] = String(value);
+  }
+  return JSON.stringify(out);
+}
+
 async function cloudflareChallenge(): Promise<CloudflareError> {
+  debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}/@waf/challenge?return=%2F`);
   return new CloudflareError({
     url: `${DOMAIN}/@waf/challenge?return=%2F`,
     method: "GET",
@@ -50,14 +69,28 @@ async function cloudflareChallenge(): Promise<CloudflareError> {
   });
 }
 
+function isHtmlSecurityCheckPage(data: string): boolean {
+  return (
+    /<title>\s*Security check\s*<\/title>/i.test(data) ||
+    /challenges\.cloudflare\.com\/turnstile/i.test(data) ||
+    /__cf_chl|cf-browser-verification/i.test(data)
+  );
+}
+
 export class ComixInterceptor extends PaperbackInterceptor {
   override async interceptRequest(request: Request): Promise<Request> {
     const userAgent = await getComixUserAgent();
     const headers: Record<string, string> = {};
     for (const [key, value] of Object.entries(request.headers ?? {})) {
-      if (key.toLowerCase() !== "user-agent") headers[key] = value;
+      const lower = key.toLowerCase();
+      if (lower !== "user-agent" && lower !== "accept-encoding") headers[key] = value;
     }
     headers["user-agent"] = userAgent;
+    headers["accept-encoding"] = "identity";
+    debugLog(
+      "NET",
+      `request ${request.method} ${request.url} headers=${loggableHeaders(headers)} cookieNames=${Object.keys(request.cookies ?? {}).join(",") || "none"}`,
+    );
     return { ...request, headers };
   }
 
@@ -66,34 +99,41 @@ export class ComixInterceptor extends PaperbackInterceptor {
     response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
+    debugLog(
+      "NET",
+      `response ${request.url} status=${response.status} mime=${response.mimeType ?? "?"} bytes=${data.byteLength} headers=${loggableHeaders(response.headers)} cookies=${(response.cookies ?? []).map((c) => c.name).join(",") || "none"}`,
+    );
     if (getHeader(response.headers, "cf-mitigated") === "challenge") {
+      debugLog("NET", `cf-mitigated challenge on ${request.url}`);
       throw await cloudflareChallenge();
     }
 
     const scrambleParams = readScrambleHeaders(response.headers);
     if (scrambleParams) {
+      debugLog("IMAGE", `descramble params=${JSON.stringify(scrambleParams)} url=${request.url}`);
       try {
-        return await descrambleImage(data, scrambleParams, response.mimeType ?? "image/webp");
-      } catch (error) {
-        console.log(
-          `[Comix] descramble failed for ${request.url} (algo=${scrambleParams.algo} seed=${scrambleParams.seed}): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+        const result = await descrambleImage(
+          data,
+          scrambleParams,
+          response.mimeType ?? "image/webp",
         );
+        debugLog("IMAGE", `descramble ok bytes=${result.byteLength}`);
+        return result;
+      } catch (error) {
+        debugLog("IMAGE", `descramble failed url=${request.url} err=${errorText(error)}`);
         return data;
       }
     }
 
     const encParams = readEncHeaders(response.headers);
     if (encParams) {
+      debugLog("IMAGE", `decrypt params=${JSON.stringify(encParams)} url=${request.url}`);
       try {
-        return decryptImage(data, encParams);
+        const result = decryptImage(data, encParams);
+        debugLog("IMAGE", `decrypt ok bytes=${result.byteLength}`);
+        return result;
       } catch (error) {
-        console.log(
-          `[Comix] image decrypt failed for ${request.url}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+        debugLog("IMAGE", `image decrypt failed url=${request.url} err=${errorText(error)}`);
         return data;
       }
     }
@@ -113,17 +153,37 @@ export interface RawResponse {
 }
 
 async function scheduleRaw(request: WafFetchRequest): Promise<RawResponse> {
-  const [response, buffer] = await Application.scheduleRequest({
-    url: request.url,
-    method: request.method,
-    headers: request.headers,
-    body: request.body,
-  });
+  const started = Date.now();
+  debugLog(
+    "HTTP",
+    `send ${request.method} ${request.url} headers=${loggableHeaders(request.headers)} body=${request.body ? `${String(request.body).length}chars` : "none"}`,
+  );
+  let response: Response;
+  let buffer: ArrayBuffer;
+  try {
+    [response, buffer] = await Application.scheduleRequest({
+      url: request.url,
+      method: request.method,
+      headers: request.headers,
+      body: request.body,
+    });
+  } catch (error) {
+    debugLog(
+      "HTTP",
+      `FAILED ${request.method} ${request.url} after ${Date.now() - started}ms err=${errorText(error)}`,
+    );
+    throw error;
+  }
+  const text = Application.arrayBufferToUTF8String(buffer);
+  debugLog(
+    "HTTP",
+    `done ${request.method} ${request.url} status=${response.status} bytes=${buffer.byteLength} in ${Date.now() - started}ms headers=${loggableHeaders(response.headers)} bodyPreview=${JSON.stringify(debugPreview(text, 260))}`,
+  );
   return {
     request,
     status: response.status,
     headers: response.headers ?? {},
-    data: Application.arrayBufferToUTF8String(buffer),
+    data: text,
     raw: buffer,
     cookies: response.cookies ?? [],
     url: response.url,
@@ -168,13 +228,21 @@ export function wafSolveStatus(): string {
 }
 
 async function solveWaf(challengePath?: string): Promise<void> {
+  debugLog("WAF", `solve start challengePath=${challengePath ?? "default"}`);
   try {
     await solveWafCaptcha(
       wafFetch,
-      (cookie) => cookieStorageInterceptor.setCookie(cookie),
+      (cookie) => {
+        debugLog(
+          "WAF",
+          `storing waf_pass cookie expires=${cookie.expires ? new Date(cookie.expires).toISOString() : "session"}`,
+        );
+        cookieStorageInterceptor.setCookie(cookie);
+      },
       challengePath,
     );
     lastWafSolve = { at: Date.now(), ok: true, reason: "" };
+    debugLog("WAF", "solve succeeded");
   } catch (error) {
     const reason =
       error && typeof error === "object" && "reason" in error
@@ -183,14 +251,23 @@ async function solveWaf(challengePath?: string): Promise<void> {
           ? error.message
           : String(error);
     lastWafSolve = { at: Date.now(), ok: false, reason };
+    debugLog("WAF", `solve failed reason=${reason} err=${errorText(error)}`);
     throw error;
   }
 }
 
 async function performComix(request: WafFetchRequest): Promise<RawResponse> {
   const response = await scheduleRaw(request);
-  if (!isSecurityCheck(response) || !getWafAutoSolve()) return response;
+  const securityCheck = isSecurityCheck(response);
+  if (!securityCheck) return response;
+  const autoSolve = getWafAutoSolve();
+  debugLog(
+    "WAF",
+    `security check response status=${response.status} url=${response.request.url} challenge=${challengePathOf(response) ?? "?"} autoSolve=${autoSolve}`,
+  );
+  if (!autoSolve) return response;
   if (lastWafSolve && !lastWafSolve.ok && Date.now() - lastWafSolve.at < SOLVE_RETRY_MS) {
+    debugLog("WAF", `skipping auto-solve due to recent failure: ${lastWafSolve.reason}`);
     return response;
   }
   try {
@@ -198,7 +275,9 @@ async function performComix(request: WafFetchRequest): Promise<RawResponse> {
   } catch {
     return response;
   }
-  return scheduleRaw(request);
+  const retry = await scheduleRaw(request);
+  debugLog("WAF", `retry after solve status=${retry.status}`);
+  return retry;
 }
 
 let comixQueue: Promise<unknown> = Promise.resolve();
@@ -259,6 +338,10 @@ function throwIfSecurityCheck(response: RawResponse): void {
   diag(
     `security check: ${passState}; auto-solve=${autoSolveFailure ?? "not attempted"}; url=${response.request.url}`,
   );
+  debugLog(
+    "WAF",
+    `throwing security error what=${what} cookies=${(cookies ?? []).map((c) => `${c.name}@${c.domain}`).join(",") || "none"} lastSolve=${JSON.stringify(lastWafSolve)} body=${JSON.stringify(debugPreview(response.data, 200))}`,
+  );
   throw new UserFacingError(`${what} ${SOLVE_SECURITY_CHECK}`);
 }
 
@@ -272,11 +355,24 @@ const moduleHttpFetch: ComixModuleFetch = async (
   headers: Record<string, string>,
 ): Promise<ComixModuleResponse> => {
   try {
+    debugLog("MODULE_HTTP", `request ${method} ${url} headers=${loggableHeaders(headers)}`);
     const response = await performComix({ url, method, headers });
+    debugLog(
+      "MODULE_HTTP",
+      `response ${method} ${url} status=${response.status} xenc=${getHeader(response.headers, "x-enc") ?? "none"} ct=${getHeader(response.headers, "content-type") ?? "?"} bytes=${response.raw.byteLength} bodyTypePreview=${JSON.stringify(debugPreview(response.data, 200))}`,
+    );
     throwIfSecurityCheck(response);
+    if (isHtmlSecurityCheckPage(response.data ?? "")) {
+      debugLog("MODULE_HTTP", `HTML security check page detected url=${url}`);
+      throw await cloudflareChallenge();
+    }
     if (response.status === 403) {
       const text = response.data ?? "";
       if (text.includes('"invalid_token"') || text.includes('"key_retired"')) {
+        debugLog(
+          "MODULE_HTTP",
+          `retired token response url=${url} body=${debugPreview(text, 200)}`,
+        );
         throw new ModuleReloadError("Comix access token changed");
       }
     }
@@ -287,6 +383,7 @@ const moduleHttpFetch: ComixModuleFetch = async (
       raw: response.raw,
     };
   } catch (error) {
+    debugLog("MODULE_HTTP", `FAILED ${method} ${url} err=${errorText(error)}`);
     lastModuleError = error;
     throw error;
   }
@@ -296,21 +393,45 @@ type ModuleClient = Awaited<ReturnType<typeof loadComixModuleClient>>;
 let moduleClient: Promise<ModuleClient> | undefined;
 
 function getModuleClient(): Promise<ModuleClient> {
-  moduleClient ??= loadComixModuleClient(fetchComixText, moduleHttpFetch).catch((error) => {
-    moduleClient = undefined;
-    throw error;
-  });
+  if (!moduleClient) {
+    const started = Date.now();
+    debugLog("MODULE", "loading Comix module client (first request)");
+    moduleClient = loadComixModuleClient(fetchComixText, moduleHttpFetch)
+      .then((client) => {
+        debugLog("MODULE", `module client ready in ${Date.now() - started}ms`);
+        return client;
+      })
+      .catch((error) => {
+        debugLog(
+          "MODULE",
+          `module client load FAILED in ${Date.now() - started}ms err=${errorText(error)}`,
+        );
+        moduleClient = undefined;
+        throw error;
+      });
+  }
   return moduleClient;
 }
 
 export async function fetchComixText(url: string): Promise<string> {
+  const started = Date.now();
+  debugLog("TEXT", `fetch start ${url}`);
   const response = await performComix({
     url,
     method: "GET",
     headers: { Referer: `${DOMAIN}/`, "Cache-Control": "no-cache" },
   });
+  debugLog(
+    "TEXT",
+    `fetch result ${url} status=${response.status} bytes=${response.raw.byteLength} ct=${getHeader(response.headers, "content-type") ?? "?"} enc=${getHeader(response.headers, "content-encoding") ?? "none"} in ${Date.now() - started}ms preview=${JSON.stringify(debugPreview(response.data, 180))}`,
+  );
   throwIfSecurityCheck(response);
+  if (isHtmlSecurityCheckPage(response.data ?? "")) {
+    debugLog("TEXT", `HTML security check page detected for ${url}`);
+    throw await cloudflareChallenge();
+  }
   if (response.status < 200 || response.status >= 300) {
+    debugLog("TEXT", `bad status for ${url}: ${response.status}`);
     throw new UserFacingError(httpErrorMessage(response.status));
   }
   return response.data;
@@ -320,22 +441,48 @@ export async function comixApi<T = unknown>(
   path: string,
   params?: Record<string, unknown>,
 ): Promise<T> {
+  const apiStarted = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
+    debugLog(
+      "API",
+      `request start path=${path} params=${JSON.stringify(params ?? null)} attempt=${attempt + 1}`,
+    );
     const client = await getModuleClient();
+    debugLog("API", `module client available path=${path} after ${Date.now() - apiStarted}ms`);
+    const requestStarted = Date.now();
     lastModuleError = null;
     try {
-      return await client.request<T>(path, params);
+      const result = await client.request<T>(path, params);
+      debugLog(
+        "API",
+        `request OK path=${path} in ${Date.now() - requestStarted}ms type=${Object.prototype.toString.call(result)} keys=${
+          result && typeof result === "object"
+            ? Object.keys(result as object)
+                .slice(0, 12)
+                .join(",")
+            : "n/a"
+        } preview=${JSON.stringify(debugPreview(JSON.stringify(result), 220))}`,
+      );
+      return result;
     } catch (error) {
       const netError = lastModuleError;
       lastModuleError = null;
+      const errorStatus = (error as { response?: { status?: number } })?.response?.status;
+      const statusLabel = typeof errorStatus === "number" ? String(errorStatus) : "none";
+      debugLog(
+        "API",
+        `request FAILED path=${path} attempt=${attempt + 1} in ${Date.now() - requestStarted}ms error=${errorText(error)} lastNetError=${netError ? errorText(netError) : "none"} responseStatus=${statusLabel} responseData=${JSON.stringify(debugPreview((error as { response?: { data?: unknown } })?.response?.data ?? "", 220))}`,
+      );
       if (netError instanceof CloudflareError || netError instanceof UserFacingError) {
         throw netError;
       }
       if (netError instanceof ModuleReloadError && attempt === 0) {
+        debugLog("API", "reloading module client after retired token");
         moduleClient = undefined;
         continue;
       }
       if (error instanceof ModuleReloadError && attempt === 0) {
+        debugLog("API", "reloading module client after ModuleReloadError");
         moduleClient = undefined;
         continue;
       }
@@ -348,6 +495,7 @@ export async function comixApi<T = unknown>(
           String(responseData).includes("key_retired")) &&
         attempt === 0
       ) {
+        debugLog("API", "403 retired token detected in response, reloading module client");
         moduleClient = undefined;
         continue;
       }
@@ -355,6 +503,7 @@ export async function comixApi<T = unknown>(
         throw new UserFacingError(httpErrorMessage(status));
       }
       if (attempt === 0 && error instanceof Error) {
+        debugLog("API", "retrying after first attempt failure with fresh module client");
         moduleClient = undefined;
         continue;
       }
