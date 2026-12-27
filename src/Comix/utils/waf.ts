@@ -11,13 +11,7 @@
 import type { Cookie } from "@paperback/types";
 
 import { DOMAIN, HOST } from "../models";
-import {
-  CHECK_FOR_UPDATE,
-  debugLog,
-  debugPreview,
-  errorText,
-  SOLVE_SECURITY_CHECK,
-} from "./errors";
+import { CHECK_FOR_UPDATE, SOLVE_SECURITY_CHECK } from "./errors";
 import { decodeDataUrl } from "./wafImageDecode";
 
 var SHAPES = [
@@ -460,10 +454,6 @@ const changedCaptcha = () =>
   new WafSolveError("Comix changed its captcha", `${SOLVE_SECURITY_CHECK} ${CHECK_FOR_UPDATE}`);
 
 const json = (response: WafFetchResponse): any => {
-  debugLog(
-    "WAF",
-    `json response status=${response.status} ct=${response.headers?.["content-type"] ?? response.headers?.["Content-Type"] ?? "?"} body=${JSON.stringify(debugPreview(response.data, 240))}`,
-  );
   if (response.status < 200 || response.status >= 300) {
     throw new WafSolveError(`the check page returned HTTP ${response.status}`);
   }
@@ -477,46 +467,24 @@ const round = async (fetch: WafFetch, saveWafPass: SaveWafPass): Promise<boolean
   let best: any = null;
   for (let i = 0; i < CHALLENGES_PER_ROUND; i++) {
     const challenge = json(await get(fetch, "/@waf/generate", { Accept: "application/json" }));
-    debugLog(
-      "WAF",
-      `challenge ${i + 1}/${CHALLENGES_PER_ROUND} id=${challenge?.captcha_id ?? "?"} count=${challenge?.count ?? 0} thumbSize=${challenge?.thumb_size ?? 0} imageLen=${challenge?.image_base64 ? challenge.image_base64.length : 0} thumbLen=${challenge?.thumb_base64 ? challenge.thumb_base64.length : 0}`,
-    );
     if (!challenge?.image_base64 || !challenge.thumb_base64) throw changedCaptcha();
     let plan: any;
-    let planName = "";
-    if ((challenge.count ?? 0) > 0) {
-      plan = planClick;
-      planName = "click";
-    } else if ((challenge.thumb_size ?? 0) > 0) {
-      plan = planRotate;
-      planName = "rotate";
-    } else throw changedCaptcha();
+    if ((challenge.count ?? 0) > 0) plan = planClick;
+    else if ((challenge.thumb_size ?? 0) > 0) plan = planRotate;
+    else throw changedCaptcha();
     const attempt = { challenge, ...plan(challenge) };
-    debugLog(
-      "WAF",
-      `challenge plan ${planName} margin=${String(attempt.margin)} answer=${JSON.stringify(attempt.answer ?? null)}`,
-    );
     if (!best || attempt.margin > best.margin) best = attempt;
     if (best.margin >= CONFIDENT_MARGIN) break;
   }
-  if (!best?.answer) {
-    debugLog("WAF", "no captcha answer planned");
-    return false;
-  }
+  if (!best?.answer) return false;
   const request = {
     url: `${DOMAIN}/@waf/verify`,
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ captcha_id: best.challenge.captcha_id, ...best.answer }),
   };
-  debugLog(
-    "WAF",
-    `submitting verify maxMargin=${String(best.margin)} body=${debugPreview(request.body, 200)}`,
-  );
   const response = await fetch(request);
-  const parsed = json(response);
-  const ok = parsed?.success === true;
-  debugLog("WAF", `verify response success=${String(parsed?.success)} ok=${ok}`);
+  const ok = json(response)?.success === true;
   if (ok) storeWafPass(response, saveWafPass);
   return ok;
 };
@@ -551,13 +519,10 @@ export async function solveWafCaptcha(
   saveWafPass: SaveWafPass,
   challengePath = "/@waf/challenge",
 ): Promise<void> {
-  const path = challengePath.startsWith("/") ? challengePath : "/@waf/challenge";
-  debugLog("WAF", `open challenge page path=${path}`);
   try {
-    const page = await get(fetch, path);
-    debugLog(
-      "WAF",
-      `challenge page status=${page.status} ct=${page.headers?.["content-type"] ?? page.headers?.["Content-Type"] ?? "?"} bytes=${page.data ? page.data.length : 0} hasTurnstile=${(page.data ?? "").includes(TURNSTILE_SCRIPT)} preview=${JSON.stringify(debugPreview(page.data, 200))}`,
+    const page = await get(
+      fetch,
+      challengePath.startsWith("/") ? challengePath : "/@waf/challenge",
     );
     if (page.status >= 400 && page.status !== 403) {
       throw new WafSolveError(`the check page returned HTTP ${page.status}`);
@@ -568,15 +533,10 @@ export async function solveWafCaptcha(
       );
     }
     for (let i = 0; i < ROUNDS; i++) {
-      debugLog("WAF", `starting captcha round ${i + 1}/${ROUNDS}`);
-      if (await round(fetch, saveWafPass)) {
-        debugLog("WAF", `captcha round ${i + 1} succeeded`);
-        return;
-      }
+      if (await round(fetch, saveWafPass)) return;
     }
     throw new WafSolveError("its picture captcha couldn't be solved");
   } catch (error: any) {
-    debugLog("WAF", `solveWafCaptcha failed err=${errorText(error)}`);
     if (error instanceof WafSolveError) throw error;
     throw new WafSolveError(`its captcha couldn't be read (${error?.message ?? String(error)})`);
   }

@@ -47,16 +47,6 @@ function getHeader(headers: Record<string, string>, name: string): string | unde
   return undefined;
 }
 
-function loggableHeaders(headers: Record<string, string> | undefined): string {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(headers ?? {})) {
-    if (/^(cookie|set-cookie|authorization)$/i.test(key)) out[key] = "<redacted>";
-    else if (/^(nel|report-to|alt-svc)$/i.test(key)) continue;
-    else out[key] = String(value);
-  }
-  return JSON.stringify(out);
-}
-
 async function cloudflareChallenge(): Promise<CloudflareError> {
   debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}/@waf/challenge?return=%2F`);
   return new CloudflareError({
@@ -87,10 +77,6 @@ export class ComixInterceptor extends PaperbackInterceptor {
     }
     headers["user-agent"] = userAgent;
     headers["accept-encoding"] = "identity";
-    debugLog(
-      "NET",
-      `request ${request.method} ${request.url} headers=${loggableHeaders(headers)} cookieNames=${Object.keys(request.cookies ?? {}).join(",") || "none"}`,
-    );
     return { ...request, headers };
   }
 
@@ -99,26 +85,14 @@ export class ComixInterceptor extends PaperbackInterceptor {
     response: Response,
     data: ArrayBuffer,
   ): Promise<ArrayBuffer> {
-    debugLog(
-      "NET",
-      `response ${request.url} status=${response.status} mime=${response.mimeType ?? "?"} bytes=${data.byteLength} headers=${loggableHeaders(response.headers)} cookies=${(response.cookies ?? []).map((c) => c.name).join(",") || "none"}`,
-    );
     if (getHeader(response.headers, "cf-mitigated") === "challenge") {
-      debugLog("NET", `cf-mitigated challenge on ${request.url}`);
       throw await cloudflareChallenge();
     }
 
     const scrambleParams = readScrambleHeaders(response.headers);
     if (scrambleParams) {
-      debugLog("IMAGE", `descramble params=${JSON.stringify(scrambleParams)} url=${request.url}`);
       try {
-        const result = await descrambleImage(
-          data,
-          scrambleParams,
-          response.mimeType ?? "image/webp",
-        );
-        debugLog("IMAGE", `descramble ok bytes=${result.byteLength}`);
-        return result;
+        return await descrambleImage(data, scrambleParams, response.mimeType ?? "image/webp");
       } catch (error) {
         debugLog("IMAGE", `descramble failed url=${request.url} err=${errorText(error)}`);
         return data;
@@ -127,11 +101,8 @@ export class ComixInterceptor extends PaperbackInterceptor {
 
     const encParams = readEncHeaders(response.headers);
     if (encParams) {
-      debugLog("IMAGE", `decrypt params=${JSON.stringify(encParams)} url=${request.url}`);
       try {
-        const result = decryptImage(data, encParams);
-        debugLog("IMAGE", `decrypt ok bytes=${result.byteLength}`);
-        return result;
+        return decryptImage(data, encParams);
       } catch (error) {
         debugLog("IMAGE", `image decrypt failed url=${request.url} err=${errorText(error)}`);
         return data;
@@ -154,10 +125,6 @@ export interface RawResponse {
 
 async function scheduleRaw(request: WafFetchRequest): Promise<RawResponse> {
   const started = Date.now();
-  debugLog(
-    "HTTP",
-    `send ${request.method} ${request.url} headers=${loggableHeaders(request.headers)} body=${request.body ? `${String(request.body).length}chars` : "none"}`,
-  );
   let response: Response;
   let buffer: ArrayBuffer;
   try {
@@ -175,10 +142,6 @@ async function scheduleRaw(request: WafFetchRequest): Promise<RawResponse> {
     throw error;
   }
   const text = Application.arrayBufferToUTF8String(buffer);
-  debugLog(
-    "HTTP",
-    `done ${request.method} ${request.url} status=${response.status} bytes=${buffer.byteLength} in ${Date.now() - started}ms headers=${loggableHeaders(response.headers)} bodyPreview=${JSON.stringify(debugPreview(text, 260))}`,
-  );
   return {
     request,
     status: response.status,
@@ -232,13 +195,7 @@ async function solveWaf(challengePath?: string): Promise<void> {
   try {
     await solveWafCaptcha(
       wafFetch,
-      (cookie) => {
-        debugLog(
-          "WAF",
-          `storing waf_pass cookie expires=${cookie.expires ? new Date(cookie.expires).toISOString() : "session"}`,
-        );
-        cookieStorageInterceptor.setCookie(cookie);
-      },
+      (cookie) => cookieStorageInterceptor.setCookie(cookie),
       challengePath,
     );
     lastWafSolve = { at: Date.now(), ok: true, reason: "" };
@@ -338,10 +295,6 @@ function throwIfSecurityCheck(response: RawResponse): void {
   diag(
     `security check: ${passState}; auto-solve=${autoSolveFailure ?? "not attempted"}; url=${response.request.url}`,
   );
-  debugLog(
-    "WAF",
-    `throwing security error what=${what} cookies=${(cookies ?? []).map((c) => `${c.name}@${c.domain}`).join(",") || "none"} lastSolve=${JSON.stringify(lastWafSolve)} body=${JSON.stringify(debugPreview(response.data, 200))}`,
-  );
   throw new UserFacingError(`${what} ${SOLVE_SECURITY_CHECK}`);
 }
 
@@ -355,12 +308,7 @@ const moduleHttpFetch: ComixModuleFetch = async (
   headers: Record<string, string>,
 ): Promise<ComixModuleResponse> => {
   try {
-    debugLog("MODULE_HTTP", `request ${method} ${url} headers=${loggableHeaders(headers)}`);
     const response = await performComix({ url, method, headers });
-    debugLog(
-      "MODULE_HTTP",
-      `response ${method} ${url} status=${response.status} xenc=${getHeader(response.headers, "x-enc") ?? "none"} ct=${getHeader(response.headers, "content-type") ?? "?"} bytes=${response.raw.byteLength} bodyTypePreview=${JSON.stringify(debugPreview(response.data, 200))}`,
-    );
     throwIfSecurityCheck(response);
     if (isHtmlSecurityCheckPage(response.data ?? "")) {
       debugLog("MODULE_HTTP", `HTML security check page detected url=${url}`);
@@ -395,7 +343,6 @@ let moduleClient: Promise<ModuleClient> | undefined;
 function getModuleClient(): Promise<ModuleClient> {
   if (!moduleClient) {
     const started = Date.now();
-    debugLog("MODULE", "loading Comix module client (first request)");
     moduleClient = loadComixModuleClient(fetchComixText, moduleHttpFetch)
       .then((client) => {
         debugLog("MODULE", `module client ready in ${Date.now() - started}ms`);
@@ -414,17 +361,11 @@ function getModuleClient(): Promise<ModuleClient> {
 }
 
 export async function fetchComixText(url: string): Promise<string> {
-  const started = Date.now();
-  debugLog("TEXT", `fetch start ${url}`);
   const response = await performComix({
     url,
     method: "GET",
     headers: { Referer: `${DOMAIN}/`, "Cache-Control": "no-cache" },
   });
-  debugLog(
-    "TEXT",
-    `fetch result ${url} status=${response.status} bytes=${response.raw.byteLength} ct=${getHeader(response.headers, "content-type") ?? "?"} enc=${getHeader(response.headers, "content-encoding") ?? "none"} in ${Date.now() - started}ms preview=${JSON.stringify(debugPreview(response.data, 180))}`,
-  );
   throwIfSecurityCheck(response);
   if (isHtmlSecurityCheckPage(response.data ?? "")) {
     debugLog("TEXT", `HTML security check page detected for ${url}`);
@@ -441,29 +382,11 @@ export async function comixApi<T = unknown>(
   path: string,
   params?: Record<string, unknown>,
 ): Promise<T> {
-  const apiStarted = Date.now();
   for (let attempt = 0; attempt < 2; attempt++) {
-    debugLog(
-      "API",
-      `request start path=${path} params=${JSON.stringify(params ?? null)} attempt=${attempt + 1}`,
-    );
     const client = await getModuleClient();
-    debugLog("API", `module client available path=${path} after ${Date.now() - apiStarted}ms`);
-    const requestStarted = Date.now();
     lastModuleError = null;
     try {
-      const result = await client.request<T>(path, params);
-      debugLog(
-        "API",
-        `request OK path=${path} in ${Date.now() - requestStarted}ms type=${Object.prototype.toString.call(result)} keys=${
-          result && typeof result === "object"
-            ? Object.keys(result as object)
-                .slice(0, 12)
-                .join(",")
-            : "n/a"
-        } preview=${JSON.stringify(debugPreview(JSON.stringify(result), 220))}`,
-      );
-      return result;
+      return await client.request<T>(path, params);
     } catch (error) {
       const netError = lastModuleError;
       lastModuleError = null;
@@ -471,7 +394,7 @@ export async function comixApi<T = unknown>(
       const statusLabel = typeof errorStatus === "number" ? String(errorStatus) : "none";
       debugLog(
         "API",
-        `request FAILED path=${path} attempt=${attempt + 1} in ${Date.now() - requestStarted}ms error=${errorText(error)} lastNetError=${netError ? errorText(netError) : "none"} responseStatus=${statusLabel} responseData=${JSON.stringify(debugPreview((error as { response?: { data?: unknown } })?.response?.data ?? "", 220))}`,
+        `FAILED path=${path} attempt=${attempt + 1} status=${statusLabel} error=${errorText(error)} lastNetError=${netError ? errorText(netError) : "none"}`,
       );
       if (netError instanceof CloudflareError || netError instanceof UserFacingError) {
         throw netError;
