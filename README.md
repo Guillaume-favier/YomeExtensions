@@ -6,11 +6,13 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # YomeExtensions
 
-Paperback extensions by me, currently including [Comix](https://comix.li).
+Paperback extensions by me, currently including [Comix](https://comix.li) and
+[CoffeeManga](https://coffeemanga.net).
 
 ## Available Extensions
 
 - [Comix](https://comix.li)
+- [CoffeeManga](https://coffeemanga.net)
 
 ## Installation
 
