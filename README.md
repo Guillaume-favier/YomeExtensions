@@ -4,9 +4,9 @@ SPDX-FileCopyrightText: 2026 The Inkdex maintainers
 SPDX-License-Identifier: CC-BY-SA-4.0
 -->
 
-# Comix Extensions
+# YomeExtensions
 
-Paperback extension that pulls content from [Comix](https://comix.li).
+Paperback extensions by me, currently including [Comix](https://comix.li).
 
 ## Available Extensions
 
@@ -51,4 +51,4 @@ npm run bundle
 
 GPL-3.0-or-later. See `LICENSES/` for license texts.
 
-[repository-installation-page]: https://Guillaume-favier.github.io/comix-extensions/0.9/stable
+[repository-installation-page]: https://Guillaume-favier.github.io/YomeExtensions/0.9/stable
