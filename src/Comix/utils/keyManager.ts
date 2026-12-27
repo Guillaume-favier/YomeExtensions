@@ -10,6 +10,7 @@
 // @ts-nocheck
 
 import { API_BASE, DOMAIN, HOST } from "../models";
+import { SOLVE_SECURITY_CHECK, UserFacingError } from "./errors";
 import { fastGenerateHash, type ApicoreKeys } from "./signer";
 
 function scalarString(value) {
@@ -1354,7 +1355,19 @@ export async function loadComixModuleClient(
   request<T>(path: string, params?: Record<string, unknown>): Promise<T>;
   prefetch(): Promise<void>;
 }> {
-  const html = await fetchText(DOMAIN + "/");
+  const findApicoreRef = (text: string, base: string): string => {
+    const ref = /["']([^"'\s]*apicore-[A-Za-z0-9_-]+\.js)["']/.exec(text)?.[1];
+    return ref ? resolveModuleUrl(ref, base) : "";
+  };
+  let html = await fetchText(DOMAIN + "/");
+  let apicore = findApicoreRef(html, DOMAIN + "/");
+  if (!apicore) {
+    const browseHtml = await fetchText(DOMAIN + "/browse");
+    if (browseHtml) {
+      html = browseHtml;
+      apicore = findApicoreRef(html, DOMAIN + "/");
+    }
+  }
   const metaTags = parseMetaTags(html);
   const scripts = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
   let match;
@@ -1365,16 +1378,23 @@ export async function loadComixModuleClient(
       if (!mains.includes(url)) mains.push(url);
     }
   }
-  let apicore = "";
-  for (const main of mains) {
-    const text = await fetchText(main);
-    const ref = /["']([^"'\s]*apicore-[A-Za-z0-9_-]+\.js)["']/.exec(text)?.[1];
-    if (ref) {
-      apicore = resolveModuleUrl(ref, main);
-      break;
+  if (!apicore) {
+    for (const main of mains) {
+      const text = await fetchText(main);
+      apicore = findApicoreRef(text, main);
+      if (apicore) break;
     }
   }
-  if (!apicore) throw new Error("Comix: apicore module not found");
+  if (!apicore) {
+    if (/captcha_required|\/@waf\/challenge|__cf_chl|Just a moment/i.test(html)) {
+      throw new UserFacingError(
+        `Comix sent a security-check page instead of its normal site. ${SOLVE_SECURITY_CHECK}`,
+      );
+    }
+    throw new UserFacingError(
+      "Comix's site layout changed and the extension couldn't find its API module. Check for an extension update.",
+    );
+  }
   const graph: any = { entry: apicore, modules: Object.create(null) };
   const visit = async (url: string) => {
     if (graph.modules[url]) return;
