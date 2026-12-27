@@ -20,7 +20,6 @@ import {
   diag,
   errorText,
   httpErrorMessage,
-  SOLVE_SECURITY_CHECK,
   UserFacingError,
 } from "./utils/errors";
 import {
@@ -47,10 +46,31 @@ function getHeader(headers: Record<string, string>, name: string): string | unde
   return undefined;
 }
 
-async function cloudflareChallenge(): Promise<CloudflareError> {
-  debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}/@waf/challenge?return=%2F`);
+const IMAGE_URL_PATTERN = /\.(avif|gif|jpeg|jpg|jxl|png|webp)(\?|$)/i;
+const retryingImageUrls = new Set<string>();
+
+function isImageRequest(request: Request): boolean {
+  return IMAGE_URL_PATTERN.test(request.url);
+}
+
+function isWafChallengeText(text: string): boolean {
+  return text.includes("captcha_required") || text.includes("/@waf/challenge");
+}
+
+function challengePathFromText(text?: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text ?? "{}") as { challenge?: unknown };
+    return typeof parsed.challenge === "string" ? parsed.challenge : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function cloudflareChallenge(challengePath?: string): Promise<CloudflareError> {
+  const path = challengePath?.startsWith("/") ? challengePath : "/@waf/challenge?return=%2F";
+  debugLog("CLOUDFLARE", `raising bypass request to ${DOMAIN}${path}`);
   return new CloudflareError({
-    url: `${DOMAIN}/@waf/challenge?return=%2F`,
+    url: `${DOMAIN}${path}`,
     method: "GET",
     headers: {
       "user-agent": await getComixUserAgent(),
@@ -87,6 +107,13 @@ export class ComixInterceptor extends PaperbackInterceptor {
   ): Promise<ArrayBuffer> {
     if (getHeader(response.headers, "cf-mitigated") === "challenge") {
       throw await cloudflareChallenge();
+    }
+
+    if (isImageRequest(request) && !retryingImageUrls.has(request.url) && response.status === 403) {
+      const text = Application.arrayBufferToUTF8String(data);
+      if (isWafChallengeText(text)) {
+        return await retryImageAfterWafSolve(request, text);
+      }
     }
 
     const scrambleParams = readScrambleHeaders(response.headers);
@@ -164,20 +191,11 @@ const wafFetch: WafFetch = async (request) => {
 };
 
 function isSecurityCheck(response: RawResponse): boolean {
-  const data = response.data ?? "";
-  return (
-    response.status === 403 &&
-    (data.includes("captcha_required") || data.includes("/@waf/challenge"))
-  );
+  return response.status === 403 && isWafChallengeText(response.data ?? "");
 }
 
 function challengePathOf(response: RawResponse): string | undefined {
-  try {
-    const parsed = JSON.parse(response.data ?? "{}") as { challenge?: unknown };
-    return typeof parsed.challenge === "string" ? parsed.challenge : undefined;
-  } catch {
-    return undefined;
-  }
+  return challengePathFromText(response.data);
 }
 
 let lastWafSolve: { at: number; ok: boolean; reason: string } | null = null;
@@ -201,6 +219,7 @@ async function solveWaf(challengePath?: string): Promise<void> {
     lastWafSolve = { at: Date.now(), ok: true, reason: "" };
     debugLog("WAF", "solve succeeded");
   } catch (error) {
+    if (error instanceof CloudflareError) throw error;
     const reason =
       error && typeof error === "object" && "reason" in error
         ? String((error as { reason?: unknown }).reason)
@@ -211,6 +230,48 @@ async function solveWaf(challengePath?: string): Promise<void> {
     debugLog("WAF", `solve failed reason=${reason} err=${errorText(error)}`);
     throw error;
   }
+}
+
+let wafSolveInFlight: Promise<void> | undefined;
+
+function solveWafShared(challengePath?: string): Promise<void> {
+  if (!wafSolveInFlight) {
+    wafSolveInFlight = enqueueComix(() => solveWaf(challengePath)).finally(() => {
+      wafSolveInFlight = undefined;
+    });
+  }
+  return wafSolveInFlight;
+}
+
+async function retryImageAfterWafSolve(request: Request, body: string): Promise<ArrayBuffer> {
+  const challengePath = challengePathFromText(body);
+  debugLog("WAF", `image security check url=${request.url} challenge=${challengePath ?? "?"}`);
+  if (!getWafAutoSolve()) throw await cloudflareChallenge(challengePath);
+  if (lastWafSolve && !lastWafSolve.ok && Date.now() - lastWafSolve.at < SOLVE_RETRY_MS) {
+    debugLog("WAF", `skipping image auto-solve due to recent failure: ${lastWafSolve.reason}`);
+    throw await cloudflareChallenge(challengePath);
+  }
+  try {
+    await solveWafShared(challengePath);
+  } catch (error) {
+    if (error instanceof CloudflareError) throw error;
+    throw await cloudflareChallenge(challengePath);
+  }
+  retryingImageUrls.add(request.url);
+  let retryResponse: Response;
+  let retryData: ArrayBuffer;
+  try {
+    [retryResponse, retryData] = await Application.scheduleRequest(request);
+  } finally {
+    retryingImageUrls.delete(request.url);
+  }
+  if (
+    retryResponse.status === 403 &&
+    isWafChallengeText(Application.arrayBufferToUTF8String(retryData))
+  ) {
+    throw await cloudflareChallenge(challengePath);
+  }
+  return retryData;
 }
 
 async function performComix(request: WafFetchRequest): Promise<RawResponse> {
@@ -228,8 +289,9 @@ async function performComix(request: WafFetchRequest): Promise<RawResponse> {
     return response;
   }
   try {
-    await solveWaf(challengePathOf(response));
-  } catch {
+    await solveWafShared(challengePathOf(response));
+  } catch (error) {
+    if (error instanceof CloudflareError) throw error;
     return response;
   }
   const retry = await scheduleRaw(request);
@@ -245,7 +307,7 @@ function enqueueComix<T>(task: () => Promise<T>): Promise<T> {
 }
 
 export function solveSecurityCheckNow(): Promise<void> {
-  return enqueueComix(() => solveWaf());
+  return solveWafShared();
 }
 
 function wafPassExpiry(cookie: Cookie): number | null {
@@ -255,7 +317,7 @@ function wafPassExpiry(cookie: Cookie): number | null {
   return isNaN(expires) ? null : expires;
 }
 
-function throwIfSecurityCheck(response: RawResponse): void {
+async function throwIfSecurityCheck(response: RawResponse): Promise<void> {
   if (!isSecurityCheck(response)) return;
   let cookies: Cookie[] | null = null;
   try {
@@ -272,17 +334,6 @@ function throwIfSecurityCheck(response: RawResponse): void {
     lastWafSolve && !lastWafSolve.ok && now - lastWafSolve.at < SOLVE_RETRY_MS
       ? lastWafSolve.reason
       : null;
-  let what: string;
-  if (autoSolveFailure) {
-    what = `Comix wants to check that you're human, and auto-solve couldn't pass it (${autoSolveFailure}).`;
-  } else if (!pass) {
-    what = "Comix wants to check that you're human.";
-  } else if (expiry !== null && expiry <= now) {
-    what = "Your Comix security pass expired (they last about 5 minutes).";
-  } else {
-    what =
-      "Comix rejected your security pass, usually because the User-Agent setting changed after you passed the check.";
-  }
   const passState = !cookies
     ? "cookie store unavailable"
     : !pass
@@ -295,7 +346,7 @@ function throwIfSecurityCheck(response: RawResponse): void {
   diag(
     `security check: ${passState}; auto-solve=${autoSolveFailure ?? "not attempted"}; url=${response.request.url}`,
   );
-  throw new UserFacingError(`${what} ${SOLVE_SECURITY_CHECK}`);
+  throw await cloudflareChallenge(challengePathOf(response));
 }
 
 class ModuleReloadError extends Error {}
@@ -309,7 +360,7 @@ const moduleHttpFetch: ComixModuleFetch = async (
 ): Promise<ComixModuleResponse> => {
   try {
     const response = await performComix({ url, method, headers });
-    throwIfSecurityCheck(response);
+    await throwIfSecurityCheck(response);
     if (isHtmlSecurityCheckPage(response.data ?? "")) {
       debugLog("MODULE_HTTP", `HTML security check page detected url=${url}`);
       throw await cloudflareChallenge();
@@ -366,7 +417,7 @@ export async function fetchComixText(url: string): Promise<string> {
     method: "GET",
     headers: { Referer: `${DOMAIN}/`, "Cache-Control": "no-cache" },
   });
-  throwIfSecurityCheck(response);
+  await throwIfSecurityCheck(response);
   if (isHtmlSecurityCheckPage(response.data ?? "")) {
     debugLog("TEXT", `HTML security check page detected for ${url}`);
     throw await cloudflareChallenge();

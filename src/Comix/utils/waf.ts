@@ -8,7 +8,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // @ts-nocheck
 
-import type { Cookie } from "@paperback/types";
+import { CloudflareError, type Cookie } from "@paperback/types";
 
 import { DOMAIN, HOST } from "../models";
 import { CHECK_FOR_UPDATE, SOLVE_SECURITY_CHECK } from "./errors";
@@ -537,7 +537,7 @@ export async function solveWafCaptcha(
     }
     throw new WafSolveError("its picture captcha couldn't be solved");
   } catch (error: any) {
-    if (error instanceof WafSolveError) throw error;
+    if (error instanceof WafSolveError || error instanceof CloudflareError) throw error;
     throw new WafSolveError(`its captcha couldn't be read (${error?.message ?? String(error)})`);
   }
 }
