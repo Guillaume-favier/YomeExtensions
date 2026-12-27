@@ -1,5 +1,5 @@
 {
-  "buildTime": "2026-12-27T20:36:02.001Z",
+  "buildTime": "2026-12-27T23:39:25.238Z",
   "builtWith": {
     "toolchain": "1.0.0-alpha.95",
     "types": "1.0.0-alpha.95"
@@ -34,7 +34,7 @@
     {
       "name": "Comix",
       "description": "Extension that pulls content from comix.li.",
-      "version": "1.0.0-alpha.50c",
+      "version": "1.0.0-alpha.50e",
       "icon": "icon.png",
       "language": "en",
       "contentRating": "SAFE",
