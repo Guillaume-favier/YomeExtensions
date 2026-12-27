@@ -1,0 +1,40 @@
+{
+  "buildTime": "2026-12-27T17:45:44.055Z",
+  "builtWith": {
+    "toolchain": "1.0.0-alpha.95",
+    "types": "1.0.0-alpha.95"
+  },
+  "repository": {
+    "name": "Comix Extensions (0.9)",
+    "description": "Paperback extension for Comix."
+  },
+  "sources": [
+    {
+      "name": "Comix",
+      "description": "Extension that pulls content from comix.li.",
+      "version": "1.0.0-alpha.49",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "SAFE",
+      "capabilities": [
+        1,
+        16,
+        4,
+        64,
+        32
+      ],
+      "badges": [],
+      "developers": [
+        {
+          "name": "Catta1997",
+          "github": "https://github.com/Catta1997"
+        },
+        {
+          "name": "acepilot147",
+          "github": "https://github.com/acepilot147"
+        }
+      ],
+      "id": "Comix"
+    }
+  ]
+}
