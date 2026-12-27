@@ -57,7 +57,7 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
   private globalRateLimiter = new BasicRateLimiter("rateLimiter", {
     numberOfRequests: 5,
     bufferInterval: 1,
-    ignoreImages: true,
+    ignoreImages: false,
   });
   private mainInterceptor = new ComixInterceptor("main");
 
