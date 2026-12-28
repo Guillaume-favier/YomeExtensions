@@ -25,6 +25,7 @@ import {
   parseCatalogueSection,
   parseChapterDetails,
   parseChapters,
+  parseGenres,
   parseMangaDetails,
   parseNewComicsSection,
   parsePopularSection,
@@ -83,7 +84,10 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
     metadata: Metadata | undefined,
   ): Promise<PagedResults<DiscoverSectionItem>> {
     if (section.id === "genres") {
-      const items = GENRES.map((item) => ({
+      const body = await makeRequest({ url: DOMAIN, method: "GET" });
+      const liveGenres = parseGenres(body);
+      const genres = liveGenres.length > 0 ? liveGenres : GENRES;
+      const items = genres.map((item) => ({
         type: "genresCarouselItem" as const,
         searchQuery: { title: "", metadata: { genreUrl: item.id } },
         name: item.value,

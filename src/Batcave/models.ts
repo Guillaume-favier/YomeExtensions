@@ -39,7 +39,12 @@ export interface ChapterDetailsResponse {
 
 export type ParsedChapter = Omit<Chapter, "sourceManga" | "langCode">;
 
-export const GENRES: { id: string; value: string }[] = [
+export interface Genre {
+  id: string;
+  value: string;
+}
+
+export const GENRES: Genre[] = [
   { id: "https://batcave.biz/genres/Action", value: "Action" },
   { id: "https://batcave.biz/genres/Adventure", value: "Adventure" },
   { id: "https://batcave.biz/genres/Anthology", value: "Anthology" },

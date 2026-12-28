@@ -18,6 +18,7 @@ import {
   DOMAIN,
   type ChapterDetailsResponse,
   type ChaptersResponse,
+  type Genre,
   type ParsedChapter,
 } from "./models";
 import { parseMangaId } from "./utils";
@@ -46,6 +47,23 @@ function paginatedNextUrl($: CheerioAPI): string | undefined {
 function linkUrl($: CheerioAPI, selector: string): string | undefined {
   const href = $(selector).attr("href");
   return href ? absoluteUrl(href) : undefined;
+}
+
+export function parseGenres(body: string): Genre[] {
+  const $ = cheerio.load(body);
+  const genres: Genre[] = [];
+
+  $('a[href*="/genres/"]').each((_, element) => {
+    const link = $(element);
+    const href = link.attr("href");
+    const value = link.text().trim();
+    const id = absoluteUrl(href);
+    if (id && value && !genres.some((genre) => genre.id === id)) {
+      genres.push({ id, value });
+    }
+  });
+
+  return genres;
 }
 
 function createSimpleCarouselItem(
