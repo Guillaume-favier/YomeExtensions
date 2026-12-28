@@ -15,12 +15,11 @@ import {
   type Request,
   type SearchQuery,
   type SearchResultItem,
-  type SimpleCarouselItem,
   type SortingOption,
   type SourceManga,
 } from "@paperback/types";
 
-import { DOMAIN, GENRES, type Metadata } from "./models";
+import { DOMAIN, GENRES, type DiscoverItem, type Metadata } from "./models";
 import { cookieStorageInterceptor, makeRequest, rateLimiter, requestInterceptor } from "./network";
 import {
   parseCatalogueSection,
@@ -32,7 +31,7 @@ import {
   parseSearchResults,
 } from "./parsers";
 import pbConfig from "./pbconfig";
-import { catalogueUrl, mangaUrl, parseNewsId, relaxSearchTitle, searchUrl } from "./utils";
+import { mangaUrl, parseNewsId } from "./utils";
 
 class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
   async initialise(): Promise<void> {
@@ -81,71 +80,49 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
 
   async getDiscoverSectionItems(
     section: DiscoverSection,
+    metadata: Metadata | undefined,
   ): Promise<PagedResults<DiscoverSectionItem>> {
-    switch (section.id) {
-      case "popular_section": {
-        const body = await makeRequest({ url: DOMAIN, method: "GET" });
-        const { items, hasNextPage } = parsePopularSection(body);
-        const collectedIds: string[] = [];
-        const uniqueItems: DiscoverSectionItem[] = [];
-        for (const item of items) {
-          if (!collectedIds.includes(item.mangaId)) {
-            collectedIds.push(item.mangaId);
-            uniqueItems.push(item);
-          }
-        }
-        return {
-          items: uniqueItems,
-          metadata: hasNextPage ? { page: 2, collectedIds } : undefined,
-        };
-      }
-      case "catalogue_section": {
-        const body = await makeRequest({ url: catalogueUrl(1), method: "GET" });
-        const { items, hasNextPage } = parseCatalogueSection(body);
-        const collectedIds: string[] = [];
-        const uniqueItems: SimpleCarouselItem[] = [];
-        for (const item of items) {
-          if (!collectedIds.includes(item.mangaId)) {
-            collectedIds.push(item.mangaId);
-            uniqueItems.push(item);
-          }
-        }
-        return {
-          items: uniqueItems,
-          metadata: hasNextPage ? { page: 2, collectedIds } : undefined,
-        };
-      }
-      case "new_comic_section": {
-        const body = await makeRequest({ url: `${DOMAIN}/`, method: "GET" });
-        const { items, hasNextPage } = parseNewComicsSection(body);
-        const collectedIds: string[] = [];
-        const uniqueItems: SimpleCarouselItem[] = [];
-        for (const item of items) {
-          if (!collectedIds.includes(item.mangaId)) {
-            collectedIds.push(item.mangaId);
-            uniqueItems.push(item);
-          }
-        }
-        return {
-          items: uniqueItems,
-          metadata: hasNextPage ? { page: 2, collectedIds } : undefined,
-        };
-      }
-      case "genres": {
-        const items = GENRES.map((item) => ({
-          type: "genresCarouselItem" as const,
-          searchQuery: {
-            title: "",
-            filters: [{ id: "genres", value: { [item.id]: "included" } }],
-          },
-          name: item.value,
-          metadata: { page: 1 },
-        }));
-        return { items };
-      }
-      default:
-        throw new Error(`Unknown discover section "${section.id}"`);
+    if (section.id === "genres") {
+      const items = GENRES.map((item) => ({
+        type: "genresCarouselItem" as const,
+        searchQuery: { title: "", metadata: { genreUrl: item.id } },
+        name: item.value,
+      }));
+      return { items };
     }
+
+    const sections: Record<
+      string,
+      {
+        url: string;
+        parse: (body: string) => { items: DiscoverItem[]; nextPageUrl: string | undefined };
+      }
+    > = {
+      popular_section: { url: DOMAIN, parse: parsePopularSection },
+      catalogue_section: { url: `${DOMAIN}/comix`, parse: parseCatalogueSection },
+      new_comic_section: { url: `${DOMAIN}/`, parse: parseNewComicsSection },
+    };
+    const sectionConfig = sections[section.id];
+    if (!sectionConfig) {
+      throw new Error(`Unknown discover section "${section.id}"`);
+    }
+
+    const body = await makeRequest({
+      url: metadata?.nextPageUrl ?? sectionConfig.url,
+      method: "GET",
+    });
+    const { items, nextPageUrl } = sectionConfig.parse(body);
+    const collectedIds = metadata?.collectedIds ?? [];
+    const uniqueItems = items.filter((item) => {
+      if (collectedIds.includes(item.mangaId)) return false;
+      collectedIds.push(item.mangaId);
+      return true;
+    });
+
+    return {
+      items: uniqueItems,
+      metadata: nextPageUrl ? { nextPageUrl, collectedIds } : undefined,
+    };
   }
 
   async getSearchResults(
@@ -153,49 +130,55 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
     metadata: Metadata | undefined,
     _sortingOption: SortingOption | undefined,
   ): Promise<PagedResults<SearchResultItem>> {
-    const page = metadata?.page ?? 1;
-
     if (!query.title) {
+      const body = await makeRequest({
+        url: metadata?.nextPageUrl ?? query.metadata?.genreUrl ?? `${DOMAIN}/comix`,
+        method: "GET",
+      });
+      const { items, nextPageUrl } = parseCatalogueSection(body);
       const collectedIds = metadata?.collectedIds ?? [];
-      const body = await makeRequest({ url: catalogueUrl(page), method: "GET" });
-      const catalogue = parseCatalogueSection(body);
-      const items: SearchResultItem[] = [];
+      const results: SearchResultItem[] = [];
 
-      for (const item of catalogue.items) {
-        if (!collectedIds.includes(item.mangaId)) {
-          collectedIds.push(item.mangaId);
-          items.push({
-            mangaId: item.mangaId,
-            title: item.title,
-            imageUrl: item.imageUrl,
-            subtitle: item.subtitle,
-            metadata: item.metadata,
-          });
-        }
+      for (const item of items) {
+        if (collectedIds.includes(item.mangaId)) continue;
+        collectedIds.push(item.mangaId);
+        results.push({
+          mangaId: item.mangaId,
+          title: item.title,
+          imageUrl: item.imageUrl,
+          subtitle: item.subtitle,
+          metadata: item.metadata,
+        });
       }
 
       return {
-        items,
-        metadata: catalogue.hasNextPage ? { page: page + 1, collectedIds } : undefined,
+        items: results,
+        metadata: nextPageUrl ? { nextPageUrl, collectedIds } : undefined,
       };
     }
 
+    const searchUrl = (term: string) => {
+      const encoded = encodeURIComponent(term.replace(/^\/+|\/+$/g, ""));
+      return `${DOMAIN}/search/${encoded}`;
+    };
+
     let result = parseSearchResults(
-      await makeRequest({ url: searchUrl(query.title, page), method: "GET" }),
+      await makeRequest({ url: metadata?.nextPageUrl ?? searchUrl(query.title), method: "GET" }),
     );
 
-    if (result.items.length === 0) {
-      const relaxed = relaxSearchTitle(query.title);
+    if (result.items.length === 0 && !metadata) {
+      const relaxed = query.title
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim();
       if (relaxed && relaxed !== query.title) {
-        result = parseSearchResults(
-          await makeRequest({ url: searchUrl(relaxed, page), method: "GET" }),
-        );
+        result = parseSearchResults(await makeRequest({ url: searchUrl(relaxed), method: "GET" }));
       }
     }
 
     return {
       items: result.items,
-      metadata: result.hasNextPage ? { page: page + 1 } : undefined,
+      metadata: result.nextPageUrl ? { nextPageUrl: result.nextPageUrl } : undefined,
     };
   }
 

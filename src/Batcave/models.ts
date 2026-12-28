@@ -3,14 +3,22 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { Chapter, JSONObject } from "@paperback/types";
+import type {
+  Chapter,
+  DiscoverSectionItem,
+  GenresCarouselItem,
+  JSONObject,
+} from "@paperback/types";
 
 export const DOMAIN = "https://batcave.biz";
 
 export interface Metadata extends JSONObject {
-  page?: number;
+  genreUrl?: string;
+  nextPageUrl?: string;
   collectedIds?: string[];
 }
+
+export type DiscoverItem = Exclude<DiscoverSectionItem, GenresCarouselItem>;
 
 export interface ChapterData {
   id: number;

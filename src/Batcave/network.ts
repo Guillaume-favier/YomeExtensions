@@ -26,15 +26,10 @@ export const cookieStorageInterceptor = new CookieStorageInterceptor({
 
 export class BatcaveInterceptor extends PaperbackInterceptor {
   override async interceptRequest(request: Request): Promise<Request> {
-    let referer = DOMAIN;
-    if (request.url.includes("readcomicsonline.ru")) {
-      referer = "https://readcomicsonline.ru";
-    }
-
     request.headers = {
       ...request.headers,
-      origin: referer,
-      referer: referer,
+      origin: DOMAIN,
+      referer: DOMAIN,
       "user-agent": await Application.getDefaultUserAgent(),
       accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
       "accept-language": "en-US,en;q=0.5",
@@ -69,12 +64,7 @@ export async function makeRequest(request: Request): Promise<string> {
   const [response, buffer] = await Application.scheduleRequest(request);
   const body = Application.arrayBufferToUTF8String(buffer);
 
-  if (
-    response.headers["cf-mitigated"] === "challenge" ||
-    response.status === 403 ||
-    response.status === 503 ||
-    isBotCheckPage(body)
-  ) {
+  if (response.headers["cf-mitigated"] === "challenge" || isBotCheckPage(body)) {
     throw new CloudflareError({
       url: DOMAIN,
       method: "GET",

@@ -30,14 +30,22 @@ function absoluteUrl(raw: string | undefined): string {
   return `${DOMAIN}/${url.replace(/^\/+/, "")}`;
 }
 
-function hasNextPage($: CheerioAPI): boolean {
+function paginatedNextUrl($: CheerioAPI): string | undefined {
   const currentPage = parseInt($(".pagination__pages > span").first().text()) || 1;
-  return (
-    $(".pagination__pages > a").filter((_, el) => {
-      const pageNum = parseInt($(el).text());
-      return !Number.isNaN(pageNum) && pageNum > currentPage;
-    }).length > 0
-  );
+  let href: string | undefined;
+
+  $(".pagination__pages > a").each((_, el) => {
+    const pageNum = parseInt($(el).text());
+    if (!href && !Number.isNaN(pageNum) && pageNum > currentPage) {
+      href = $(el).attr("href");
+    }
+  });
+  return href ? absoluteUrl(href) : undefined;
+}
+
+function linkUrl($: CheerioAPI, selector: string): string | undefined {
+  const href = $(selector).attr("href");
+  return href ? absoluteUrl(href) : undefined;
 }
 
 function createSimpleCarouselItem(
@@ -56,17 +64,9 @@ function createSimpleCarouselItem(
   };
 }
 
-function parsePublishDate(date: string | undefined): Date | undefined {
-  const match = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec((date ?? "").trim());
-  if (!match) return undefined;
-
-  const [, day = "", month = "", year = ""] = match;
-  return new Date(`${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`);
-}
-
 export function parseSearchResults(body: string): {
   items: SearchResultItem[];
-  hasNextPage: boolean;
+  nextPageUrl: string | undefined;
 } {
   const $ = cheerio.load(body);
   const items: SearchResultItem[] = [];
@@ -95,12 +95,12 @@ export function parseSearchResults(body: string): {
     });
   });
 
-  return { items, hasNextPage: hasNextPage($) };
+  return { items, nextPageUrl: paginatedNextUrl($) };
 }
 
 export function parseCatalogueSection(body: string): {
   items: SimpleCarouselItem[];
-  hasNextPage: boolean;
+  nextPageUrl: string | undefined;
 } {
   const $ = cheerio.load(body);
   const items: SimpleCarouselItem[] = [];
@@ -120,12 +120,12 @@ export function parseCatalogueSection(body: string): {
     }
   });
 
-  return { items, hasNextPage: hasNextPage($) };
+  return { items, nextPageUrl: paginatedNextUrl($) };
 }
 
 export function parsePopularSection(body: string): {
   items: FeaturedCarouselItem[];
-  hasNextPage: boolean;
+  nextPageUrl: string | undefined;
 } {
   const $ = cheerio.load(body);
   const items: FeaturedCarouselItem[] = [];
@@ -149,13 +149,15 @@ export function parsePopularSection(body: string): {
     }
   });
 
-  const hasNext = !!$(".panel-page-number .page-blue").next().length;
-  return { items, hasNextPage: hasNext };
+  return {
+    items,
+    nextPageUrl: linkUrl($, ".panel-page-number .page-blue + a"),
+  };
 }
 
 export function parseNewComicsSection(body: string): {
   items: SimpleCarouselItem[];
-  hasNextPage: boolean;
+  nextPageUrl: string | undefined;
 } {
   const $ = cheerio.load(body);
   const items: SimpleCarouselItem[] = [];
@@ -173,8 +175,10 @@ export function parseNewComicsSection(body: string): {
     }
   });
 
-  const hasNext = !!$(".pagination__btn-loader a").length;
-  return { items, hasNextPage: hasNext };
+  return {
+    items,
+    nextPageUrl: linkUrl($, ".pagination__btn-loader a"),
+  };
 }
 
 export function parseMangaDetails(body: string): MangaInfo {
@@ -256,11 +260,18 @@ export function parseChapters(body: string): ParsedChapter[] {
       throw new Error("Invalid chapter data: missing chapter id");
     }
 
+    let publishDate: Date | undefined;
+    const dateMatch = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec((chapter.date ?? "").trim());
+    if (dateMatch) {
+      const [, day = "", month = "", year = ""] = dateMatch;
+      publishDate = new Date(`${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`);
+    }
+
     chapters.push({
       chapterId: chapter.id.toString(),
       title: chapter.title?.trim() || `Chapter ${chapter.posi}`,
       chapNum: chapter.posi,
-      publishDate: parsePublishDate(chapter.date),
+      publishDate: publishDate,
       volume: 0,
     });
   }
@@ -275,5 +286,10 @@ export function parseChapterDetails(body: string): string[] {
     throw new Error(parsed.error ?? "Chapter data request was rejected");
   }
 
-  return (parsed.data?.images ?? []).map(absoluteUrl);
+  const images = parsed.data?.images;
+  if (!images || images.length === 0) {
+    throw new Error("No pages found in the chapter data");
+  }
+
+  return images.map(absoluteUrl);
 }
