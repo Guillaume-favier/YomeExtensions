@@ -25,6 +25,11 @@ SPDX-FileCopyrightText = "2026 The Inkdex maintainers"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
 [[annotations]]
+path = ["src/Batcave/static/icon.png"]
+SPDX-FileCopyrightText = "2024 Paperback Community"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = "src/tests/suite.ts"
 SPDX-FileCopyrightText = "Faizan Durrani"
 SPDX-License-Identifier = "MIT"
