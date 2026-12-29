@@ -26,7 +26,15 @@ export interface ChaptersResponse {
 export interface ChapterDetailsResponse {
   success?: boolean;
   error?: string;
-  data?: { images?: string[] };
+  data?: { images?: string[]; pages?: number };
+}
+
+export interface ReaderPageData {
+  rk?: string;
+  rv?: number;
+  rp?: string;
+  pages?: number;
+  images?: string[];
 }
 
 export type ParsedChapter = Omit<Chapter, "sourceManga" | "langCode">;

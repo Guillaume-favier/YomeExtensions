@@ -8,7 +8,7 @@ import { ContentRating, SourceIntents, type ExtensionInfo } from "@paperback/typ
 export default {
   name: "Batcave",
   description: "Extension that pulls content from batcave.biz.",
-  version: "1.8.1",
+  version: "1.8.2",
   icon: "icon.png",
   language: "en",
   contentRating: ContentRating.EVERYONE,

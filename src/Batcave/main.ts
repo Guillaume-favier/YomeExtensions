@@ -29,10 +29,18 @@ import {
   parseMangaDetails,
   parseNewComicsSection,
   parsePopularSection,
+  parseReaderPage,
   parseSearchResults,
 } from "./parsers";
 import pbConfig from "./pbconfig";
-import { catalogueUrl, mangaUrl, parseNewsId, relaxSearchTitle, searchUrl } from "./utils";
+import {
+  catalogueUrl,
+  mangaUrl,
+  parseNewsId,
+  relaxSearchTitle,
+  searchUrl,
+  solveProofOfWork,
+} from "./utils";
 
 class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
   async initialise(): Promise<void> {
@@ -219,11 +227,26 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
       throw new Error(`Could not read a news id from mangaId "${chapter.sourceManga.mangaId}"`);
     }
 
+    const readerBody = await makeRequest({
+      url: `${DOMAIN}/reader/${newsId}/${chapter.chapterId}`,
+      method: "GET",
+    });
+    const reader = parseReaderPage(readerBody);
+
+    if (!reader.rk || (reader.pages ?? 0) <= 1) {
+      return {
+        id: chapter.chapterId,
+        mangaId: chapter.sourceManga.mangaId,
+        pages: reader.images ?? [],
+      };
+    }
+
+    const proof = solveProofOfWork(reader.rk, reader.rp ?? "r", reader.rv ?? 11);
     const body = await makeRequest({
       url: `${DOMAIN}/engine/ajax/controller.php?mod=api&action=reader/getChapterData`,
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: `news_id=${newsId}&chapter_id=${chapter.chapterId}`,
+      body: `news_id=${newsId}&chapter_id=${chapter.chapterId}&rk=${encodeURIComponent(reader.rk)}&rn=${proof.rn}&rs=${proof.rs}&rp=${encodeURIComponent(reader.rp ?? "r")}&hydrate=1`,
     });
 
     return {

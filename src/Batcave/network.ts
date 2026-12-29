@@ -40,6 +40,9 @@ export class BatcaveInterceptor extends PaperbackInterceptor {
       "accept-language": "en-US,en;q=0.5",
       "accept-encoding": "gzip, deflate, br",
       "x-requested-with": "com.batcave.android",
+      // The hydrated chapter data only returns real image URLs when the
+      // request looks same-origin and includes a Referer; otherwise it falls
+      // back to grey placeholder images.
       "sec-fetch-site": "same-origin",
       "sec-fetch-mode": "cors",
       "sec-fetch-dest": "empty",
