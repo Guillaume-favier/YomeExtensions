@@ -1,0 +1,91 @@
+{
+  "buildTime": "2026-12-29T10:03:04.906Z",
+  "builtWith": {
+    "toolchain": "1.0.0-alpha.95",
+    "types": "1.0.0-alpha.95"
+  },
+  "repository": {
+    "name": "Comix Extensions (0.9)",
+    "description": "Paperback extension for Comix."
+  },
+  "sources": [
+    {
+      "name": "Batcave",
+      "description": "Extension that pulls content from batcave.biz.",
+      "version": "1.8.2",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "SAFE",
+      "badges": [],
+      "capabilities": [
+        4,
+        64,
+        1,
+        16
+      ],
+      "developers": [
+        {
+          "name": "Karrot"
+        },
+        {
+          "name": "Yome",
+          "github": "https://github.com/Guillaume-favier"
+        }
+      ],
+      "id": "Batcave"
+    },
+    {
+      "name": "CoffeeManga",
+      "description": "Extension that pulls content from coffeemanga.net.",
+      "version": "1.0.0-alpha.3",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "MATURE",
+      "capabilities": [
+        1,
+        16,
+        4,
+        64
+      ],
+      "badges": [],
+      "developers": [
+        {
+          "name": "Yome",
+          "github": "https://github.com/Guillaume-favier"
+        }
+      ],
+      "id": "CoffeeManga"
+    },
+    {
+      "name": "Comix",
+      "description": "Extension that pulls content from comix.li.",
+      "version": "1.0.0-alpha.50e",
+      "icon": "icon.png",
+      "language": "en",
+      "contentRating": "SAFE",
+      "capabilities": [
+        1,
+        16,
+        4,
+        64,
+        32
+      ],
+      "badges": [],
+      "developers": [
+        {
+          "name": "Catta1997",
+          "github": "https://github.com/Catta1997"
+        },
+        {
+          "name": "acepilot147",
+          "github": "https://github.com/acepilot147"
+        },
+        {
+          "name": "Yome",
+          "github": "https://github.com/Guillaume-favier"
+        }
+      ],
+      "id": "Comix"
+    }
+  ]
+}
