@@ -30,6 +30,11 @@ SPDX-FileCopyrightText = "2024 Paperback Community"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ["src/LeagueOfComicGeeks/static/icon.png"]
+SPDX-FileCopyrightText = "2026 Karrot"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = "src/tests/suite.ts"
 SPDX-FileCopyrightText = "Faizan Durrani"
 SPDX-License-Identifier = "MIT"
