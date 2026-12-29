@@ -1,5 +1,5 @@
 {
-  "buildTime": "2026-12-29T14:06:25.839Z",
+  "buildTime": "2026-12-29T15:22:43.010Z",
   "builtWith": {
     "toolchain": "1.0.0-alpha.95",
     "types": "1.0.0-alpha.95"
@@ -12,7 +12,7 @@
     {
       "name": "Batcave",
       "description": "Extension that pulls content from batcave.biz.",
-      "version": "1.0.0-alpha.83",
+      "version": "1.0.0-alpha.84",
       "icon": "icon.png",
       "language": "en",
       "contentRating": "SAFE",
