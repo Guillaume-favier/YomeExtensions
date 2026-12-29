@@ -8,22 +8,6 @@ import { DOMAIN } from "./models";
 const SAFE_ID = /^[A-Za-z0-9-]+$/;
 const ENCODED_ID = /^(\d*)-?hx-([0-9a-f]+)$/i;
 
-function toHex(value: string): string {
-  let hex = "";
-  for (let i = 0; i < value.length; i++) {
-    hex += value.charCodeAt(i).toString(16).padStart(4, "0");
-  }
-  return hex;
-}
-
-function fromHex(hex: string): string {
-  let value = "";
-  for (let i = 0; i + 4 <= hex.length; i += 4) {
-    value += String.fromCharCode(parseInt(hex.slice(i, i + 4), 16));
-  }
-  return value;
-}
-
 function cleanMangaId(mangaId: string): string {
   return mangaId
     .trim()
@@ -41,7 +25,11 @@ function toMangaId(slug: string): string {
 
   const newsId = /^(\d+)-/.exec(slug)?.[1] ?? "";
   const rest = newsId ? slug.slice(newsId.length + 1) : slug;
-  return `${newsId}-hx-${toHex(rest)}`;
+  let hex = "";
+  for (let i = 0; i < rest.length; i++) {
+    hex += rest.charCodeAt(i).toString(16).padStart(4, "0");
+  }
+  return `${newsId}-hx-${hex}`;
 }
 
 function toSlug(mangaId: string): string {
@@ -49,7 +37,11 @@ function toSlug(mangaId: string): string {
   const match = ENCODED_ID.exec(id);
   if (!match) return id;
 
-  const rest = fromHex(match[2] ?? "");
+  const encoded = match[2] ?? "";
+  let rest = "";
+  for (let i = 0; i + 4 <= encoded.length; i += 4) {
+    rest += String.fromCharCode(parseInt(encoded.slice(i, i + 4), 16));
+  }
   const newsId = match[1];
   return newsId ? `${newsId}-${rest}` : rest;
 }
@@ -69,22 +61,6 @@ export function parseNewsId(mangaId: string): string | undefined {
   return /^(\d+)/.exec(toSlug(mangaId))?.[1];
 }
 
-export function searchUrl(title: string, page: number): string {
-  const encoded = encodeURIComponent(title.replace(/^\/+|\/+$/g, ""));
-  return `${DOMAIN}/search/${encoded}${page > 1 ? `/page/${page}` : ""}`;
-}
-
-export function catalogueUrl(page: number): string {
-  return `${DOMAIN}/comix${page > 1 ? `/page/${page}` : ""}`;
-}
-
-export function relaxSearchTitle(title: string): string {
-  return title
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 const SHA256_CONSTANTS = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -96,7 +72,9 @@ const SHA256_CONSTANTS = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-function sha256FirstWord(value: string): number {
+// Shared by both site PoW challenges: WebCrypto is not reliably available in
+// the Paperback JS runtime.
+function sha256Words(value: string): Uint32Array {
   const data = new Uint8Array(value.length);
   for (let i = 0; i < value.length; i++) {
     data[i] = value.charCodeAt(i) & 0xff;
@@ -165,7 +143,19 @@ function sha256FirstWord(value: string): number {
     hash[7] = (hash[7]! + h) >>> 0;
   }
 
-  return hash[0]!;
+  return hash;
+}
+
+function sha256FirstWord(value: string): number {
+  return sha256Words(value)[0]!;
+}
+
+function sha256Hex(value: string): string {
+  let hex = "";
+  for (const word of sha256Words(value)) {
+    hex += word.toString(16).padStart(8, "0");
+  }
+  return hex;
 }
 
 // The reader's hydration challenge uses a SHA-256 proof of work: find n where
@@ -187,4 +177,39 @@ export function solveProofOfWork(rk: string, rp: string, rv: number): { rn: stri
       return { rn: rn, rs: String(n) };
     }
   }
+}
+
+// The site's 404 bot-check page is a small JS proof-of-work (SHA-256 starts
+// with "00") that posts to /_v. Solving it here avoids triggering Paperback's
+// Cloudflare prompt for a challenge the website resolves without user input.
+export function solveGuardChallenge(body: string): string {
+  const token = body.match(/token:\s*"([^"]+)"/)?.[1];
+  if (!token) throw new Error("No token found on the bot-check page");
+
+  for (let nonce = 0; nonce < 1_000_000; nonce++) {
+    const hash = sha256Hex(`${token}:${nonce}`);
+    if (!hash.startsWith("00")) continue;
+
+    const fields: [string, string][] = [
+      ["token", token],
+      ["mode", "modern"],
+      ["workTime", "1"],
+      ["iterations", String(nonce + 1)],
+      ["hasCrypto", "1"],
+      ["gms", "-1"],
+      ["fi", "1"],
+      ["rtc", "-1"],
+      ["rtip", ""],
+      ["pow_nonce", String(nonce)],
+      ["pow_hash", hash],
+      ["webdriver", "0"],
+      ["touch", "0"],
+      ["screen_w", "768"],
+      ["screen_h", "1024"],
+      ["screen_cd", "24"],
+    ];
+    return fields.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+  }
+
+  throw new Error("Could not solve the bot-check challenge");
 }
