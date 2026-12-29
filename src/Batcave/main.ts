@@ -5,6 +5,7 @@
 
 import {
   DiscoverSectionType,
+  type AdvancedSearchForm,
   type Chapter,
   type ChapterDetails,
   type Cookie,
@@ -19,7 +20,15 @@ import {
   type SourceManga,
 } from "@paperback/types";
 
-import { DISCOVERY_CACHE_MS, DOMAIN, GENRES, type DiscoverItem, type Metadata } from "./models";
+import { BatcaveAdvancedSearchForm } from "./forms";
+import {
+  DISCOVERY_CACHE_MS,
+  DOMAIN,
+  GENRES,
+  GENRE_FILTERS,
+  type DiscoverItem,
+  type Metadata,
+} from "./models";
 import { cookieStorageInterceptor, makeRequest, rateLimiter, requestInterceptor } from "./network";
 import {
   parseCatalogueSection,
@@ -148,14 +157,43 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
     };
   }
 
+  // Mirrors the website's search sort links: Relevance (default), Popular, Newest.
+  async getSortingOptions(_query: SearchQuery<Metadata>): Promise<SortingOption[]> {
+    return [
+      { id: "relevance", label: "Relevance" },
+      { id: "popular", label: "Popular" },
+      { id: "new", label: "Newest" },
+    ];
+  }
+
+  async getAdvancedSearchForm(query: SearchQuery<Metadata>): Promise<AdvancedSearchForm> {
+    return new BatcaveAdvancedSearchForm(query, GENRE_FILTERS);
+  }
+
   async getSearchResults(
     query: SearchQuery<Metadata>,
     metadata: Metadata | undefined,
-    _sortingOption: SortingOption | undefined,
+    sortingOption: SortingOption | undefined,
   ): Promise<PagedResults<SearchResultItem>> {
-    if (!query.title) {
+    const title = query.title.trim();
+    if (!title) {
+      // The website's genre filter is tri-state and uses the route
+      // /ComicList/g=1,2/exc_g=3/ for included and excluded genres.
+      const included: string[] = [];
+      const excluded: string[] = [];
+      for (const [id, state] of Object.entries(query.metadata?.genres ?? {})) {
+        if (state === "included") included.push(id);
+        if (state === "excluded") excluded.push(id);
+      }
+
+      const filterSegments: string[] = [];
+      if (included.length > 0) filterSegments.push(`g=${included.join(",")}`);
+      if (excluded.length > 0) filterSegments.push(`exc_g=${excluded.join(",")}`);
+      const filterUrl =
+        filterSegments.length > 0 ? `${DOMAIN}/ComicList/${filterSegments.join("/")}/` : undefined;
+
       const body = await makeRequest({
-        url: metadata?.nextPageUrl ?? query.metadata?.genreUrl ?? `${DOMAIN}/comix`,
+        url: metadata?.nextPageUrl ?? filterUrl ?? query.metadata?.genreUrl ?? `${DOMAIN}/comix`,
         method: "GET",
       });
       const { items, nextPageUrl } = parseCatalogueSection(body);
@@ -180,21 +218,24 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
       };
     }
 
+    // The website uses ?sort=popular/new; relevance is the default without a parameter.
+    const sortParam =
+      sortingOption?.id === "popular" ? "popular" : sortingOption?.id === "new" ? "new" : undefined;
     const searchUrl = (term: string) => {
       const encoded = encodeURIComponent(term.replace(/^\/+|\/+$/g, ""));
-      return `${DOMAIN}/search/${encoded}`;
+      return `${DOMAIN}/search/${encoded}${sortParam ? `?sort=${sortParam}` : ""}`;
     };
 
     let result = parseSearchResults(
-      await makeRequest({ url: metadata?.nextPageUrl ?? searchUrl(query.title), method: "GET" }),
+      await makeRequest({ url: metadata?.nextPageUrl ?? searchUrl(title), method: "GET" }),
     );
 
     if (result.items.length === 0 && !metadata) {
-      const relaxed = query.title
+      const relaxed = title
         .replace(/[^\p{L}\p{N}]+/gu, " ")
         .replace(/\s+/g, " ")
         .trim();
-      if (relaxed && relaxed !== query.title) {
+      if (relaxed && relaxed !== title) {
         result = parseSearchResults(await makeRequest({ url: searchUrl(relaxed), method: "GET" }));
       }
     }
