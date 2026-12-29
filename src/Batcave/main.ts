@@ -19,7 +19,7 @@ import {
   type SourceManga,
 } from "@paperback/types";
 
-import { DOMAIN, GENRES, type DiscoverItem, type Metadata } from "./models";
+import { DISCOVERY_CACHE_MS, DOMAIN, GENRES, type DiscoverItem, type Metadata } from "./models";
 import { cookieStorageInterceptor, makeRequest, rateLimiter, requestInterceptor } from "./network";
 import {
   parseCatalogueSection,
@@ -29,12 +29,16 @@ import {
   parseMangaDetails,
   parseNewComicsSection,
   parsePopularSection,
+  parseReaderPage,
   parseSearchResults,
 } from "./parsers";
 import pbConfig from "./pbconfig";
-import { mangaUrl, parseNewsId } from "./utils";
+import { mangaUrl, parseNewsId, solveProofOfWork } from "./utils";
 
 class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
+  // Shares the homepage request between the discovery sections that need it.
+  private discoveryPages = new Map<string, { promise: Promise<string>; expiresAt: number }>();
+
   async initialise(): Promise<void> {
     rateLimiter.registerInterceptor();
     cookieStorageInterceptor.registerInterceptor();
@@ -83,8 +87,43 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
     section: DiscoverSection,
     metadata: Metadata | undefined,
   ): Promise<PagedResults<DiscoverSectionItem>> {
+    const sections: Record<
+      string,
+      (body: string) => { items: DiscoverItem[]; nextPageUrl: string | undefined }
+    > = {
+      popular_section: parsePopularSection,
+      catalogue_section: parseCatalogueSection,
+      new_comic_section: parseNewComicsSection,
+    };
+    const parseSection = sections[section.id];
+    if (section.id !== "genres" && !parseSection) {
+      throw new Error(`Unknown discover section "${section.id}"`);
+    }
+
+    const url =
+      metadata?.nextPageUrl ??
+      (section.id === "catalogue_section" ? `${DOMAIN}/comix` : `${DOMAIN}/`);
+    let body: string;
+    if (metadata?.nextPageUrl) {
+      body = await makeRequest({ url: url, method: "GET" });
+    } else {
+      const cached = this.discoveryPages.get(url);
+      if (cached && cached.expiresAt > Date.now()) {
+        body = await cached.promise;
+      } else {
+        const promise = makeRequest({ url: url, method: "GET" });
+        const entry = { promise: promise, expiresAt: Date.now() + DISCOVERY_CACHE_MS };
+        this.discoveryPages.set(url, entry);
+        promise.catch(() => {
+          if (this.discoveryPages.get(url) === entry) {
+            this.discoveryPages.delete(url);
+          }
+        });
+        body = await promise;
+      }
+    }
+
     if (section.id === "genres") {
-      const body = await makeRequest({ url: DOMAIN, method: "GET" });
       const liveGenres = parseGenres(body);
       const genres = liveGenres.length > 0 ? liveGenres : GENRES;
       const items = genres.map((item) => ({
@@ -95,28 +134,8 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
       return { items };
     }
 
-    const sections: Record<
-      string,
-      {
-        url: string;
-        parse: (body: string) => { items: DiscoverItem[]; nextPageUrl: string | undefined };
-      }
-    > = {
-      popular_section: { url: DOMAIN, parse: parsePopularSection },
-      catalogue_section: { url: `${DOMAIN}/comix`, parse: parseCatalogueSection },
-      new_comic_section: { url: `${DOMAIN}/`, parse: parseNewComicsSection },
-    };
-    const sectionConfig = sections[section.id];
-    if (!sectionConfig) {
-      throw new Error(`Unknown discover section "${section.id}"`);
-    }
-
-    const body = await makeRequest({
-      url: metadata?.nextPageUrl ?? sectionConfig.url,
-      method: "GET",
-    });
-    const { items, nextPageUrl } = sectionConfig.parse(body);
-    const collectedIds = metadata?.collectedIds ?? [];
+    const { items, nextPageUrl } = parseSection!(body);
+    const collectedIds = [...(metadata?.collectedIds ?? [])];
     const uniqueItems = items.filter((item) => {
       if (collectedIds.includes(item.mangaId)) return false;
       collectedIds.push(item.mangaId);
@@ -140,7 +159,7 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
         method: "GET",
       });
       const { items, nextPageUrl } = parseCatalogueSection(body);
-      const collectedIds = metadata?.collectedIds ?? [];
+      const collectedIds = [...(metadata?.collectedIds ?? [])];
       const results: SearchResultItem[] = [];
 
       for (const item of items) {
@@ -206,11 +225,26 @@ class BatcaveExtension implements ExtensionImpl<typeof pbConfig> {
       throw new Error(`Could not read a news id from mangaId "${chapter.sourceManga.mangaId}"`);
     }
 
+    const readerBody = await makeRequest({
+      url: `${DOMAIN}/reader/${newsId}/${chapter.chapterId}`,
+      method: "GET",
+    });
+    const reader = parseReaderPage(readerBody);
+
+    if (!reader.rk || (reader.pages ?? 0) <= 1) {
+      return {
+        id: chapter.chapterId,
+        mangaId: chapter.sourceManga.mangaId,
+        pages: reader.images ?? [],
+      };
+    }
+
+    const proof = solveProofOfWork(reader.rk, reader.rp ?? "r", reader.rv ?? 11);
     const body = await makeRequest({
       url: `${DOMAIN}/engine/ajax/controller.php?mod=api&action=reader/getChapterData`,
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: `news_id=${newsId}&chapter_id=${chapter.chapterId}`,
+      body: `news_id=${newsId}&chapter_id=${chapter.chapterId}&rk=${encodeURIComponent(reader.rk)}&rn=${proof.rn}&rs=${proof.rs}&rp=${encodeURIComponent(reader.rp ?? "r")}&hydrate=1`,
     });
 
     return {

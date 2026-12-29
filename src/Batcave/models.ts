@@ -12,6 +12,10 @@ import type {
 
 export const DOMAIN = "https://batcave.biz";
 
+// Discovery sections share the homepage; keep its response briefly so
+// Popular, New Comics and Genres don't fetch it separately.
+export const DISCOVERY_CACHE_MS = 60_000;
+
 export interface Metadata extends JSONObject {
   genreUrl?: string;
   nextPageUrl?: string;
@@ -34,7 +38,15 @@ export interface ChaptersResponse {
 export interface ChapterDetailsResponse {
   success?: boolean;
   error?: string;
-  data?: { images?: string[] };
+  data?: { images?: string[]; pages?: number };
+}
+
+export interface ReaderPageData {
+  rk?: string;
+  rv?: number;
+  rp?: string;
+  pages?: number;
+  images?: string[];
 }
 
 export type ParsedChapter = Omit<Chapter, "sourceManga" | "langCode">;

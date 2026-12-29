@@ -20,6 +20,7 @@ import {
   type ChaptersResponse,
   type Genre,
   type ParsedChapter,
+  type ReaderPageData,
 } from "./models";
 import { parseMangaId } from "./utils";
 
@@ -297,6 +298,24 @@ export function parseChapters(body: string): ParsedChapter[] {
   return chapters;
 }
 
+export function parseReaderPage(body: string): ReaderPageData {
+  const jsonMatch = body.match(/window\.__DATA__\s*=\s*(\{[\s\S]*?\});/);
+  const jsonData = jsonMatch?.[1];
+  if (!jsonData) throw new Error("No reader data found on the reader page");
+
+  const parsed = JSON.parse(jsonData) as ReaderPageData;
+  const images = (parsed.images ?? []).map(absoluteUrl);
+  const pages = parsed.pages;
+
+  return {
+    rk: parsed.rk,
+    rv: parsed.rv,
+    rp: parsed.rp,
+    pages: pages,
+    images: typeof pages === "number" && pages > 0 ? images.slice(0, pages) : images,
+  };
+}
+
 export function parseChapterDetails(body: string): string[] {
   const parsed = JSON.parse(body) as ChapterDetailsResponse;
 
@@ -309,5 +328,7 @@ export function parseChapterDetails(body: string): string[] {
     throw new Error("No pages found in the chapter data");
   }
 
-  return images.map(absoluteUrl);
+  const pages = parsed.data?.pages;
+  const normalized = images.map(absoluteUrl);
+  return typeof pages === "number" && pages > 0 ? normalized.slice(0, pages) : normalized;
 }
