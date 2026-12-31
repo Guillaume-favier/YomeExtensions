@@ -6,12 +6,10 @@ SPDX-License-Identifier: CC-BY-SA-4.0
 
 # YomeExtensions
 
-Paperback extensions by me, currently including [Batcave](https://batcave.biz),
-[Comix](https://comix.li) and [CoffeeManga](https://coffeemanga.net).
+Paperback extensions by me
 
 ## Available Extensions
 
-- [Batcave](https://batcave.biz)
 - [Comix](https://comix.li)
 - [CoffeeManga](https://coffeemanga.net)
 
@@ -31,7 +29,7 @@ Then serve or install the bundled extension from `bundles/0.9/stable` (or the br
 
 ## Support
 
-The extension supports:
+The source extensions (Comix, CoffeeManga) support:
 
 - Discover sections (popular, follows, recently added, trending, latest updates, completed, genres)
 - Search with advanced filters (genres, demographics, status, content types, formats, minimum chapters, content rating)
