@@ -20,6 +20,7 @@ import {
   diag,
   errorText,
   httpErrorMessage,
+  CLOUDFLARE_IP_BLOCK,
   UserFacingError,
 } from "./utils/errors";
 import {
@@ -84,6 +85,14 @@ function isHtmlSecurityCheckPage(data: string): boolean {
     /<title>\s*Security check\s*<\/title>/i.test(data) ||
     /challenges\.cloudflare\.com\/turnstile/i.test(data) ||
     /__cf_chl|cf-browser-verification/i.test(data)
+  );
+}
+
+function isCloudflareIpBlockPage(status: number, data: string): boolean {
+  return (
+    status === 403 &&
+    /<title>\s*Attention Required!\s*\|\s*Cloudflare\s*<\/title>/i.test(data) &&
+    /Sorry,\s*you have been blocked/i.test(data)
   );
 }
 
@@ -361,6 +370,13 @@ const moduleHttpFetch: ComixModuleFetch = async (
   try {
     const response = await performComix({ url, method, headers });
     await throwIfSecurityCheck(response);
+    if (isCloudflareIpBlockPage(response.status, response.data ?? "")) {
+      debugLog(
+        "MODULE_HTTP",
+        `Cloudflare IP/network block page detected url=${url} status=${response.status}`,
+      );
+      throw new UserFacingError(CLOUDFLARE_IP_BLOCK);
+    }
     if (isHtmlSecurityCheckPage(response.data ?? "")) {
       debugLog("MODULE_HTTP", `HTML security check page detected url=${url}`);
       throw await cloudflareChallenge();
@@ -418,6 +434,13 @@ export async function fetchComixText(url: string): Promise<string> {
     headers: { Referer: `${DOMAIN}/`, "Cache-Control": "no-cache" },
   });
   await throwIfSecurityCheck(response);
+  if (isCloudflareIpBlockPage(response.status, response.data ?? "")) {
+    debugLog(
+      "TEXT",
+      `Cloudflare IP/network block page detected url=${url} status=${response.status}`,
+    );
+    throw new UserFacingError(CLOUDFLARE_IP_BLOCK);
+  }
   if (isHtmlSecurityCheckPage(response.data ?? "")) {
     debugLog("TEXT", `HTML security check page detected for ${url}`);
     throw await cloudflareChallenge();
@@ -463,6 +486,16 @@ export async function comixApi<T = unknown>(
       const status = (error as { response?: { status?: number } })?.response?.status;
       const responseData = (error as { response?: { data?: unknown } })?.response?.data;
       diag(`API request failed ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      const responseText =
+        typeof responseData === "string"
+          ? responseData
+          : responseData === undefined
+            ? ""
+            : JSON.stringify(responseData);
+      if (status === 403 && isCloudflareIpBlockPage(status, responseText ?? "")) {
+        debugLog("API", `Cloudflare IP/network block page detected path=${path}`);
+        throw new UserFacingError(CLOUDFLARE_IP_BLOCK);
+      }
       if (
         status === 403 &&
         (String(responseData).includes("invalid_token") ||

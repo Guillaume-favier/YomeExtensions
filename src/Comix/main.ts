@@ -82,8 +82,8 @@ class ComixExtension implements ExtensionImpl<typeof ComixConfig> {
         name === "cf_clearance" ||
         name === "waf_pass" ||
         name.startsWith("cf") ||
-        name.startsWith("__cf") ||
-        name.startsWith("_cf")
+        name.startsWith("_cf") ||
+        name.startsWith("__cf")
       ) {
         cookieStorageInterceptor.setCookie(cookie);
       }

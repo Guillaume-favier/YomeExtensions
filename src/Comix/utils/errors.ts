@@ -6,6 +6,7 @@ export const SOLVE_SECURITY_CHECK = `Tap the cloud button at the top right, fini
 export const CHECK_FOR_UPDATE = "Check for an update to the Comix extension.";
 export const CANT_READ_DATA = `Comix changed how it protects its data and this version can't read it. ${CHECK_FOR_UPDATE}`;
 export const GOT_WEB_PAGE = `Comix sent a web page instead of data, which usually means a security check. ${SOLVE_SECURITY_CHECK}`;
+export const CLOUDFLARE_IP_BLOCK = `Comix blocked this request before it could present a security check. Cloudflare may be blocking the current IP address, VPN, proxy, or network. Disable the VPN or proxy, or switch to another network or exit node, then try again.`;
 
 export function keysChangedMessage(detail?: string): string {
   return `Comix changed its access keys and this version couldn't pick up the new ones${detail ? ` (${detail})` : ""}. ${CHECK_FOR_UPDATE}`;
